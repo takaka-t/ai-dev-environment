@@ -1,0 +1,85 @@
+#!/bin/sh
+# Runs one Codex review of the mounted project. The request is read from stdin;
+# the result, JSON following /etc/codex/review-schema.json, is written to stdout.
+#
+#   ai-dev-review < request.md > result.json     (as the developer user)
+#
+# Exit status: 0 a valid result; 3 the review failed or its output is invalid;
+# 4 the usage limit was reached. Anything but 0 means "not reviewed".
+#
+# Installed root-owned; the sudo rule allows no arguments, so the caller cannot
+# change the sandbox, model, schema or directory.
+set -eu
+
+SCHEMA=/etc/codex/review-schema.json
+
+set -- /review/*
+if [ $# -ne 1 ] || [ ! -d "$1" ]; then
+    echo "codex-review: expected exactly one project under /review" >&2
+    exit 3
+fi
+cd "$1"
+
+# Codex runs some git commands itself, outside its sandbox. Settings given this
+# way override the project's .git/config, so the project cannot make git run one
+# of its programs (core.fsmonitor, hooks) with the reviewer's credentials.
+export GIT_CONFIG_COUNT=2
+export GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false
+export GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null
+
+result=$(mktemp) || exit 3
+log=$(mktemp) || exit 3
+trap 'rm -f "$result" "$log"' EXIT
+
+status=0
+codex exec \
+    --sandbox read-only \
+    --ignore-user-config \
+    --ignore-rules \
+    -c 'approval_policy="never"' \
+    -m gpt-6.2-sol \
+    -c 'model_reasoning_effort="high"' \
+    --output-schema "$SCHEMA" \
+    -o "$result" \
+    - >/dev/null 2>"$log" || status=$?
+
+# The same rules as the schema: exactly one object, the required keys and no
+# others, and the allowed values. Codex is also given the schema; this check makes
+# sure that what is printed follows it.
+valid='
+    length == 1 and (.[0] |
+        type == "object"
+        and (keys | sort) == ["findings", "limitations", "previous_findings", "scope_reviewed", "summary", "verdict"]
+        and (.verdict | IN("pass", "changes_required", "blocked"))
+        and ([.summary, .scope_reviewed, .limitations] | all(type == "string"))
+        and (.findings | type == "array")
+        and all(.findings[];
+            type == "object"
+            and (keys | sort) == ["evidence", "id", "issue", "location", "recommendation", "severity"]
+            and (.severity | IN("critical", "major", "minor", "nit"))
+            and ([.id, .location, .issue, .evidence, .recommendation] | all(type == "string")))
+        and (.previous_findings | type == "array")
+        and all(.previous_findings[];
+            type == "object"
+            and (keys | sort) == ["comment", "id", "status"]
+            and (.status | IN("resolved", "unresolved", "partial"))
+            and ([.id, .comment] | all(type == "string"))))
+'
+if [ "$status" -eq 0 ] && jq -e -s "$valid" "$result" >/dev/null 2>&1; then
+    if cat "$result"; then exit 0; fi
+    echo "codex-review: NOT REVIEWED - the result could not be written" >&2
+    exit 3
+fi
+
+# Only the last error line counts, so neither a review that merely mentions these
+# words nor a limit that was retried is taken for a usage limit. Either way the
+# result is "not reviewed".
+if grep -iE '^(\[[^]]*\] *)?(error|stream error)[: ]' "$log" | tail -n 1 \
+    | grep -qiE 'usage limit|rate limit|too many requests|\b429\b|quota'; then
+    echo "codex-review: NOT REVIEWED - the Reviewer's usage limit was reached" >&2
+    tail -n 5 "$log" >&2
+    exit 4
+fi
+echo "codex-review: NOT REVIEWED - codex exited with status $status or returned no valid result" >&2
+tail -n 20 "$log" >&2
+exit 3

@@ -1,0 +1,18 @@
+# System-level Git configuration (/etc/gitconfig).
+# The container holds no GitHub credentials and configures no credential helper:
+# the human fetches and pushes from their own clone (see README.md).
+
+# Commits made in the container are scanned for secrets by default (a repository
+# can override core.hooksPath; see README.md). Project hooks in .git/hooks do not
+# run here.
+[core]
+	hooksPath = /usr/local/share/ai-dev/git-hooks
+
+# The reviewer reads the project through a read-only mount owned by another user.
+[safe]
+	directory = /review/*
+
+# Repositories cloned with an SSH URL on the host use HTTPS in the container.
+[url "https://github.com/"]
+	insteadOf = git@github.com:
+	insteadOf = ssh://git@github.com/

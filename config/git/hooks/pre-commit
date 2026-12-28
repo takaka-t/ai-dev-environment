@@ -1,0 +1,14 @@
+#!/bin/sh
+# Environment-wide pre-commit hook (core.hooksPath in /etc/gitconfig): refuses a
+# commit whose staged changes contain a secret. The rules are the environment's
+# (/etc/gitleaks), so a project's .gitleaks.toml and gitleaks:allow comments cannot
+# weaken them. gitleaks always reads a .gitleaksignore at the top of the repository,
+# so a repository that has one is refused. Findings name the file, line and rule;
+# the secret itself is shown as REDACTED.
+top=$(git rev-parse --show-toplevel) || exit 1
+if [ -e "$top/.gitleaksignore" ] || [ -L "$top/.gitleaksignore" ]; then
+    echo "pre-commit: refused: .gitleaksignore would let gitleaks skip findings; remove it" >&2
+    exit 1
+fi
+exec gitleaks git --pre-commit --staged --config /etc/gitleaks/gitleaks.toml \
+    --gitleaks-ignore-path /etc/gitleaks --ignore-gitleaks-allow --redact --verbose --no-banner

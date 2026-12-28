@@ -1,0 +1,18 @@
+# Allow list: only files the Dockerfile copies may enter the build context.
+*
+!config/claude/managed-settings.json
+!config/claude/CLAUDE.md
+!config/claude/output-styles/
+!config/claude/agents/
+!config/claude/skills/
+!config/claude/session-start
+!config/codex/review-schema.json
+!config/codex/ai-dev-review
+!config/git/hooks/pre-commit
+!config/gitleaks/gitleaks.toml
+!config/codex/config.toml
+!config/git/gitconfig
+!config/sudoers/ai-dev
+!config/docker/docker
+!config/codex/codex-review
+!scripts/verify.sh

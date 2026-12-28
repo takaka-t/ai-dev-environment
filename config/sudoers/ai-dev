@@ -1,0 +1,12 @@
+# sudo logs allowed commands to syslog and to Linux audit. This container has
+# neither a syslog socket nor the AUDIT_WRITE capability, so no record is kept
+# either way, and the audit attempt prints a warning on every docker command.
+# This line stops the attempt for the developer's two allowed commands. Denied
+# attempts are still logged (and still warn). For a record inside the container,
+# remove this line and add "Defaults logfile=/var/log/sudo.log"; the warning
+# then returns.
+Defaults:node !log_allowed
+
+# The only commands the developer user may run as another user.
+node ALL=(builder) NOPASSWD: /usr/local/libexec/ai-dev/docker
+node ALL=(reviewer) NOPASSWD: /usr/local/bin/codex-review ""

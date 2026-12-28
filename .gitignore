@@ -1,0 +1,6 @@
+# Secrets, and files generated per project by scripts/claude.sh (local paths).
+.env
+*.env
+/.ai-dev/
+
+.DS_Store

@@ -1,0 +1,6 @@
+#!/bin/sh
+# "docker" for the developer user. The real CLI runs as the builder user, which
+# cannot read the developer's files and starts with a clean environment, so that
+# a project's Dockerfile or compose file cannot pull AI or GitHub credentials
+# into a container by accident.
+exec sudo -n -u builder /usr/local/libexec/ai-dev/docker "$@"

@@ -1,0 +1,4 @@
+# The environment's gitleaks rules: the defaults. Passed with --config, so a
+# project's .gitleaks.toml cannot change them.
+[extend]
+useDefault = true

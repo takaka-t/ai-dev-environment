@@ -1,0 +1,16 @@
+#!/bin/sh
+# SessionStart hook (managed). Its output is added to the session's context, so a
+# new or resumed session starts from the project's records.
+dir=${AI_DEV_STATE_DIR:-/home/node/.ai-dev-state}
+progress="$dir/progress.md"
+
+echo "Project records: $dir (requirements.md, decisions.md, progress.md, reviews/)."
+if [ -s "$progress" ]; then
+    echo "Current progress.md (read the other records before continuing):"
+    echo
+    # Hook output is capped at 10,000 characters.
+    head -c 8000 "$progress"
+    [ "$(wc -c < "$progress")" -le 8000 ] || printf '\n[... truncated; read the whole file]\n'
+else
+    echo "There is no progress.md yet: this project has no recorded work."
+fi

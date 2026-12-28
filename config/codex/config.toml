@@ -1,0 +1,17 @@
+# System-level Codex defaults (/etc/codex/config.toml). User and trusted project
+# configuration take precedence over this file. Codex is used by the "reviewer"
+# user only.
+
+# Use the ChatGPT subscription only; never API-key billing.
+forced_login_method = "chatgpt"
+cli_auth_credentials_store = "file"
+
+# The reviewer must not modify files.
+sandbox_mode = "read-only"
+approval_policy = "never"
+
+# State database on a per-project volume.
+sqlite_home = "/home/reviewer/.codex-state"
+
+# Versions are pinned by the image.
+check_for_update_on_startup = false

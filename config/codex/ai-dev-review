@@ -1,0 +1,9 @@
+#!/bin/sh
+# "ai-dev-review" for the developer user: one read-only Codex review, run as the
+# reviewer user. The request is read from stdin. See codex-review for the result
+# and exit status.
+if [ $# -ne 0 ]; then
+    echo "usage: ai-dev-review < request.md > result.json" >&2
+    exit 2
+fi
+exec sudo -n -u reviewer /usr/local/bin/codex-review

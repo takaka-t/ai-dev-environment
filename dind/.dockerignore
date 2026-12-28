@@ -1,0 +1,3 @@
+# Allow list: only files the Dockerfile copies may enter the build context.
+*
+!Dockerfile

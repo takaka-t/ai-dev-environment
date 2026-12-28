@@ -1,0 +1,45 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "scope_reviewed", "limitations", "findings", "previous_findings"],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["pass", "changes_required", "blocked"],
+      "description": "pass only if no critical or major problem remains; blocked if the review could not be done properly"
+    },
+    "summary": { "type": "string" },
+    "scope_reviewed": { "type": "string", "description": "What was actually reviewed" },
+    "limitations": { "type": "string", "description": "What could not be checked, or an empty string" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "severity", "location", "issue", "evidence", "recommendation"],
+        "properties": {
+          "id": { "type": "string", "description": "F1, F2, ... (keep ids of findings that remain from a previous review)" },
+          "severity": { "type": "string", "enum": ["critical", "major", "minor", "nit"] },
+          "location": { "type": "string", "description": "File and line, or document section" },
+          "issue": { "type": "string" },
+          "evidence": { "type": "string", "description": "Why this is a problem" },
+          "recommendation": { "type": "string", "description": "How to fix it" }
+        }
+      }
+    },
+    "previous_findings": {
+      "type": "array",
+      "description": "On a re-review, the status of each previous finding; otherwise empty",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status", "comment"],
+        "properties": {
+          "id": { "type": "string" },
+          "status": { "type": "string", "enum": ["resolved", "unresolved", "partial"] },
+          "comment": { "type": "string" }
+        }
+      }
+    }
+  }
+}
