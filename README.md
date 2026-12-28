@@ -508,7 +508,7 @@ reviewer's separation.
 
 | Platform | Status |
 | --- | --- |
-| macOS (Apple silicon) + Docker Desktop | base environment tested; see below |
+| macOS (Apple silicon) + Docker Desktop | tested, including one real project from start to merge; see below |
 | AMD64 | images built and tools started under emulation only; **not tested on hardware** |
 | macOS + Colima | **not tested** |
 | Windows + Docker Desktop | **not tested** |
@@ -533,8 +533,9 @@ Also tested, for the roles and workflow:
 - The managed settings take effect. The manager runs Opus 5.6 and workers run
   Sonnet 5.6, both at high effort. Another `--model` falls back to Opus. The
   `Manager` output style and auto mode are on. The reviewer runs gpt-6.3-astra at
-  high effort, read-only. This was checked with short tasks. The other tests in
-  this list ran with the previous models (Opus 5.5, Sonnet 5.5, gpt-6.2-sol).
+  high effort, read-only. Checked with short tasks and in the real project below.
+  Unless noted, the other tests in this list ran with the previous models (Opus 5.5,
+  Sonnet 5.5, gpt-6.2-sol).
 - Ignored or refused: project and user settings, agents, hooks and MCP servers;
   `--settings` values; the sideload flags; bypass mode; and plugin installs.
 - Refused: `git push`, `sudo`, `gh`, `git commit --no-verify` / `-n` and `git -c`
@@ -598,9 +599,24 @@ Also tested, for the roles and workflow:
   uncommitted work (nothing of it changed), a handover by the real manager and its
   `receive`, commits sent while the environment was stopped, their integration by the
   manager after a merge, and a normal restart. Only the agents' clone was mounted.
-- The full GitHub round trip worked with an earlier version of the handoff, which used
-  the same bundles by hand. The round trip with `receive` and `sync` against GitHub,
-  and the steps in VS Code, are **not tested yet**.
+- One real project, from start to merge, with the current models and GitHub: the first
+  start, agreeing the requirements with the manager, the work by a worker, an
+  independent review (`pass`, no findings), the commit and handover, `receive` with its
+  secret scan, reading the changes and publishing the branch in VS Code, the pull
+  request, its merge and the deletion of the remote branch on GitHub, then pull, `sync`
+  and the integration by the manager. It was a small documentation change of one
+  commit, merged with a merge commit.
+
+**Not tested yet:**
+
+- Pull requests merged by squash or rebase.
+- With a real project on GitHub: results of `receive` other than `READY TO PUSH`,
+  `--inspected`, and corrections you commit on an `ai/` branch and send back with
+  `sync`. These were tested with local repositories only.
+- Larger tasks with the current models: several review rounds, parallel workers and
+  long sessions.
+- Reaching a real usage limit, and resuming after it (only simulated, for the
+  reviewer).
 
 ## Troubleshooting
 
