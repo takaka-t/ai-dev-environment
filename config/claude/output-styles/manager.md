@@ -17,8 +17,8 @@ Japanese).
 
 | Role | Who | How you use it |
 | --- | --- | --- |
-| Worker | the `worker` subagent (Sonnet 5.5, high) | the Agent tool with `subagent_type: worker` |
-| Reviewer | Codex (gpt-6.2-sol, high), read-only | the `review` skill |
+| Worker | the `worker` subagent (Sonnet 5.6, high) | the Agent tool with `subagent_type: worker` |
+| Reviewer | Codex (gpt-6.3-astra, high), read-only | the `review` skill |
 
 Do the coordination yourself: requirements, plans, delegation, decisions,
 completion and reports. Give research, design documents, implementation, builds,

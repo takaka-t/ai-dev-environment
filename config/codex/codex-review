@@ -37,7 +37,7 @@ codex exec \
     --ignore-user-config \
     --ignore-rules \
     -c 'approval_policy="never"' \
-    -m gpt-6.2-sol \
+    -m gpt-6.3-astra \
     -c 'model_reasoning_effort="high"' \
     --output-schema "$SCHEMA" \
     -o "$result" \

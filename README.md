@@ -58,9 +58,9 @@ agent and skills in `/etc/claude-code/`, and the reviewer's wrapper and schema i
 
 | Role | What it is | Model | Defined in |
 | --- | --- | --- | --- |
-| Manager | the main Claude Code session, with the `Manager` output style | Claude Opus 5.5, effort high | [output style](config/claude/output-styles/manager.md), [managed settings](config/claude/managed-settings.json) |
-| Worker | the `worker` subagent; several can run in parallel | Claude Sonnet 5.5, effort high | [agent](config/claude/agents/worker.md) |
-| Reviewer | `codex exec` as the `reviewer` user, read-only | gpt-6.2-sol, effort high | [wrapper](config/codex/codex-review), [result schema](config/codex/review-schema.json) |
+| Manager | the main Claude Code session, with the `Manager` output style | Claude Opus 5.6, effort high | [output style](config/claude/output-styles/manager.md), [managed settings](config/claude/managed-settings.json) |
+| Worker | the `worker` subagent; several can run in parallel | Claude Sonnet 5.6, effort high | [agent](config/claude/agents/worker.md) |
+| Reviewer | `codex exec` as the `reviewer` user, read-only | gpt-6.3-astra, effort high | [wrapper](config/codex/codex-review), [result schema](config/codex/review-schema.json) |
 
 Rules shared by the manager and workers are in [config/claude/CLAUDE.md](config/claude/CLAUDE.md); the reviewer gets its instructions in each review request.
 
@@ -93,7 +93,7 @@ allowed model, with `/model`). Which role does what is set by the instructions.
 | Kind | Examples |
 | --- | --- |
 | Enforced by the OS and containers | The reviewer cannot write to the project (read-only mount). The commands the Codex model runs are in a read-only sandbox without network; the Codex process itself runs outside it (it reads the reviewer's credential, writes its session logs and runs some git commands, with the project's `core.fsmonitor` and hooks turned off). `/workspaces`, which holds the writable mount, belongs to root, so `node` cannot open it to the reviewer. The containers hold no GitHub credentials, so a push to GitHub cannot authenticate. Docker only through `builder`. The role and policy files are root-owned. Resource limits |
-| Enforced by Claude Code managed settings | The manager runs Opus 5.5 and every subagent Sonnet 5.5, both at effort high: the agents cannot pick another model or effort (you can still switch the manager to Sonnet with `/model`). Only these two models can be used; another `--model` falls back to Opus. No fallback chain and no automatic fallback. The `Manager` output style. Permission rules and hooks from managed settings only. No bypass mode, even with `--dangerously-skip-permissions`. Auto mode's classifier. The built-in subagents `claude`, `general-purpose`, `Explore`, `Plan`, `statusline-setup` and `claude-code-guide` are denied (`web-fetch` is allowed). No agents, hooks or MCP servers from user or project files or CLI flags (`--agents`, `--mcp-config`, `--plugin-dir`); no plugins from any marketplace (built-in plugins only). Skills from the project are allowed |
+| Enforced by Claude Code managed settings | The manager runs Opus 5.6 and every subagent Sonnet 5.6, both at effort high: the agents cannot pick another model or effort (you can still switch the manager to Sonnet with `/model`). Only these two models can be used; another `--model` falls back to Opus. No fallback chain and no automatic fallback. The `Manager` output style. Permission rules and hooks from managed settings only. No bypass mode, even with `--dangerously-skip-permissions`. Auto mode's classifier. The built-in subagents `claude`, `general-purpose`, `Explore`, `Plan`, `statusline-setup` and `claude-code-guide` are denied (`web-fetch` is allowed). No agents, hooks or MCP servers from user or project files or CLI flags (`--agents`, `--mcp-config`, `--plugin-dir`); no plugins from any marketplace (built-in plugins only). Skills from the project are allowed |
 | Partly enforced (shell tricks can get around them) | Denied commands: `git push`, `gh`, `git commit --no-verify` / `-n`, `git -c`, `sudo`; reading the Claude credential file. The secret-scanning pre-commit hook: its rules cannot be changed by the project, but a repository's own `core.hooksPath` or `--no-verify` skips it, and it reads staged changes as Git shows them |
 | Instructions only | The order of the process; agreeing the requirements first; no completion without a passing, complete review; not ignoring findings; asking you before adopting a finding beyond the requirements; the review round limit; keeping the records; no pushes or other GitHub changes; no history rewriting; committing only publishable content; workers not calling the reviewer; no `provider` services; project tools in containers. These rules apply to the manager and workers; the reviewer gets its instructions in each review request |
 
@@ -382,12 +382,12 @@ installed files only. Also check what the new versions actually run:
 
 ```bash
 c=ai-dev-<name>-dev-1
-# manager and worker: the models used (expect claude-opus-5-5 and claude-sonnet-5-5)
+# manager and worker: the models used (expect claude-opus-5-6 and claude-sonnet-5-6)
 ./scripts/claude.sh docker exec $c claude -p 'Use the worker agent once to reply OK.' --output-format json \
-    | grep -o '"claude-[a-z0-9-]*-5-5"' | sort -u
+    | grep -o '"claude-[a-z0-9-]*-5-6"' | sort -u
 # effort recorded in the newest transcripts (expect only "high")
 ./scripts/claude.sh docker exec $c sh -c 'grep -rho "\"effort\":\"[a-z]*\"" $(ls -td ~/.claude/projects/*/* | head -3) | sort -u'
-# reviewer: after any review, the newest Codex session (expect gpt-6.2-sol, high, read-only)
+# reviewer: after any review, the newest Codex session (expect gpt-6.3-astra, high, read-only)
 ./scripts/claude.sh docker exec -u reviewer $c sh -c 'grep -ho "\"model\":\"[^\"]*\"\|\"reasoning_effort\":\"[^\"]*\"\|\"sandbox_policy\":{[^}]*}" "$(ls -t ~/.codex/sessions/*/*/*/*.jsonl | head -1)" | sort -u'
 ```
 
@@ -530,9 +530,11 @@ opening a published port in the host browser.
 
 Also tested, for the roles and workflow:
 
-- The managed settings take effect. The manager runs Opus 5.5 and workers run
-  Sonnet 5.5, both at high effort. Another `--model` falls back to Opus. The
-  `Manager` output style and auto mode are on.
+- The managed settings take effect. The manager runs Opus 5.6 and workers run
+  Sonnet 5.6, both at high effort. Another `--model` falls back to Opus. The
+  `Manager` output style and auto mode are on. The reviewer runs gpt-6.3-astra at
+  high effort, read-only. This was checked with short tasks. The other tests in
+  this list ran with the previous models (Opus 5.5, Sonnet 5.5, gpt-6.2-sol).
 - Ignored or refused: project and user settings, agents, hooks and MCP servers;
   `--settings` values; the sideload flags; bypass mode; and plugin installs.
 - Refused: `git push`, `sudo`, `gh`, `git commit --no-verify` / `-n` and `git -c`

@@ -2,16 +2,16 @@
   "forceLoginMethod": "claudeai",
   "cleanupPeriodDays": 365,
 
-  "model": "claude-opus-5-5",
+  "model": "claude-opus-5-6",
   "effortLevel": "high",
-  "availableModels": ["claude-opus-5-5", "claude-sonnet-5-5"],
+  "availableModels": ["claude-opus-5-6", "claude-sonnet-5-6"],
   "enforceAvailableModels": true,
   "fallbackModel": [],
   "outputStyle": "Manager",
 
   "env": {
     "DISABLE_UPDATES": "1",
-    "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-5-5",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-5-6",
     "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
     "CLAUDE_CODE_EFFORT_LEVEL": "high",
     "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1",

@@ -48,9 +48,9 @@ the Manager and to every Worker, on top of the project's own instructions.
 
 ## Roles and models
 
-- **Manager**: the main session (Claude Opus 5.5, effort high). The only one who
+- **Manager**: the main session (Claude Opus 5.6, effort high). The only one who
   talks to the human, delegates, requests reviews and decides completion.
-- **Worker**: the `worker` subagent (Claude Sonnet 5.5, effort high). Does the
+- **Worker**: the `worker` subagent (Claude Sonnet 5.6, effort high). Does the
   research, design, implementation, tests and fixes it is given.
 - **Reviewer**: OpenAI Codex, read-only, requested by the Manager only, with the
   `review` skill (`ai-dev-review`).
