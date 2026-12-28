@@ -1,22 +1,25 @@
 ---
 name: git-handoff
-description: Hand reviewed commits to the human as a git bundle, or bring in commits the human provides as a bundle. Use when the human wants to fetch the work or to update the project from GitHub. This container has no GitHub credentials, so it never pushes or fetches from GitHub itself.
+description: Hand reviewed commits to the human as a git bundle, or integrate the commits the human sent (refs/remotes/upstream/*). Use when reviewed work is committed, when the human wants the work, and when the session start or the human mentions new upstream commits. This container has no GitHub credentials, so it never pushes or fetches from GitHub itself.
 ---
 
 # Hand work over with git bundles
 
 The human keeps a separate clone with GitHub credentials. Work moves between that
-clone and this repository only as bundle files, so the human never runs Git inside
-this repository. Use only standard Git commands. Never rewrite history.
+clone and this repository only as bundles, which the environment's
+`scripts/claude.sh` on the host carries, so the human never runs Git inside this
+repository. Use only standard Git commands. Never rewrite history.
 
-Branch names that go to the human must pass both checks the human's commands
-make: Git accepts them (`git check-ref-format --branch <name>` succeeds), and they
+Branch names that go to the human must pass both checks `scripts/claude.sh`
+makes: Git accepts them (`git check-ref-format --branch <name>` succeeds), and they
 use only letters, digits, `.`, `_`, `-` and `/`, with no part (between slashes)
 starting with `-` (for example `fix-average` or `feature/login`). Check a name
 before you create the branch. These rules keep the name from meaning anything to
 the human's shell.
 
 ## Outgoing: give the human a branch
+
+Do this whenever a reviewed deliverable is committed, without waiting to be asked.
 
 1. Only reviewed, committed work on a work branch goes out (never `main`): the
    last review passed for exactly this content and `git status` is clean.
@@ -33,34 +36,33 @@ the human's shell.
    `list-heads` must show exactly one line: the branch and its tip.
 3. Tell the human the branch, its full tip commit id (`git rev-parse <branch>`),
    the base (`git rev-parse main`; `main` is kept equal to the last `main` the
-   human provided, see below) and the commit list (`git log --oneline
-   main..<branch>`), and point them to "Hand work to GitHub" in the environment's
-   README for their side. The human checks everything that GitHub does not have
-   yet, whatever base you report.
+   human sent, see below) and the commit list (`git log --oneline
+   main..<branch>`). They take it with `./scripts/claude.sh receive <their clone>`,
+   which scans everything GitHub does not have yet and gives them the branch as
+   `ai/<branch>`. If they report findings, fix them and hand over again. If they
+   have to inspect files that cannot be scanned, say what each one is.
 
-## Incoming: take what the human provides
+## Incoming: take what the human sent
 
-The human copies a bundle into a new file under `/tmp` in this container and
-tells you its path (`/tmp/ai-dev-incoming.XXXXXX`). Use exactly that path:
+At every start, and when the human runs `./scripts/claude.sh sync`, the host puts the
+human's commits under `refs/remotes/upstream/`: GitHub's `main` as
+`upstream/main`, and the branch the human has checked out, if it is another one,
+as `upstream/<branch>`. Nothing else in this repository changes; you integrate
+them. The session start lists the ones that `HEAD` does not contain. Never write
+these refs yourself.
 
-```bash
-git bundle verify <path>
-git bundle list-heads <path>
-git fetch --no-tags <path> "<ref-from-list-heads>:refs/remotes/upstream/<branch>"
-git rev-parse refs/remotes/upstream/<branch>   # must equal the id list-heads showed
-```
+First bring the local `main` up to `upstream/main` without a new commit:
+`git merge --ff-only upstream/main` when `main` is checked out, otherwise
+`git fetch . refs/remotes/upstream/main:refs/heads/main`. If that is not a
+fast-forward, stop and ask the human. (`main` stands for the default branch.)
 
-Stop if any of these fails or the ids differ, and tell the human. Remove the file
-only after they succeed.
+`upstream/ai/<branch>` is your own `<branch>` as the human received it, with any
+commits they added: integrate it into `<branch>`. Integrate another branch of the
+human's only when they ask for it. A branch whose work is already in `main`, for
+example after a squash merge, needs nothing.
 
-If the bundle holds the human's `main`, first bring the local `main` up to it
-without a new commit: `git merge --ff-only upstream/main` when `main` is checked
-out, otherwise `git fetch . refs/remotes/upstream/main:refs/heads/main`. If that is
-not a fast-forward, stop and ask the human.
-
-Then integrate `upstream/<branch>` into the work branch. The human's commits are
-already on GitHub; bringing them in needs no review, but combining them with
-local work does:
+Then integrate `upstream/<branch>` into the work branch. Bringing in the
+human's commits needs no review, but combining them with local work does:
 
 - **Already included** (`git merge-base --is-ancestor upstream/<branch> HEAD`):
   nothing to do; no review is needed.

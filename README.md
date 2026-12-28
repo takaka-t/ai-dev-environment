@@ -39,14 +39,15 @@ Ports are published on the host only when you ask, and only on `127.0.0.1`.
 | AI work records and review results (`$AI_DEV_STATE_DIR`) | volume `ai-dev-<name>-records` | one project |
 | Codex sessions and state | volumes `ai-dev-<name>-codex-sessions`, `-codex-state` | one project |
 | Project images, containers, volumes and build cache | volume `ai-dev-<name>-docker` | one project |
-| Source code and deliverables | your project directory (bind mount) | one project |
+| Source code and deliverables | the agents' clone, `~/ai-dev-projects/<name>` (bind mount) | one project |
+| Your repository | wherever you cloned it; never mounted | one project |
 
-`<name>` is the project directory's name in lower case, with every character
+`<name>` is the name of your repository's directory in lower case, with every character
 other than letters, digits, `_` and `-` replaced by `-` (`My.App` becomes
 `my-app`). The containers are `ai-dev-<name>-dev-1` and `ai-dev-<name>-docker-1`.
 
 The containers hold no GitHub credentials. You fetch from and push to GitHub
-yourself, from a separate clone (see [Hand work to GitHub](#hand-work-to-github)).
+yourself, from your own clone (see [Hand work to GitHub](#hand-work-to-github)).
 
 ## Roles and workflow
 
@@ -148,6 +149,13 @@ Read this before using the environment.
 - Network access is not restricted. Project containers can reach the internet.
 - Files written to the mounted project are written to the host. See
   [Protecting the host](#protecting-the-host).
+- **Checking out an `ai/` branch puts files the agents wrote into your own
+  repository**, which VS Code has to trust for its Git features. Read the changes
+  first; `receive` points out changed files that VS Code, Git or other tools act on.
+- Commits you add to a received branch yourself are not scanned before you push.
+- The branch you have checked out, unless it is the default branch, is sent to the
+  agents at every start, commits you have not pushed included. The commits are listed
+  when they are sent.
 - **Do not attach VS Code to the containers** (Dev Containers, "Attach to Running
   Container", or attaching from the Docker extension). Its server gives the
   container access to your host's Git and Docker credentials and SSH agent,
@@ -178,26 +186,27 @@ to Docker, project containers and the reviewer.
 
 ### Protecting the host
 
-The agents write the project directory, so treat its contents as untrusted on the
-host. VS Code on the host is for viewing and editing files, and for the terminal
+The agents write their clone (`~/ai-dev-projects/<name>`), so treat its contents, and
+the `ai/` branches you receive from it, as untrusted on the host. VS Code on the host is for viewing and editing files, and for the terminal
 that runs `scripts/claude.sh`.
 
 - **Do not build, test, debug or install dependencies of the project on the
   host.** Ask the manager; it does this in containers.
-- **Open the project directory in its own VS Code window and do not trust it**
+- **To look at the agents' clone, open it in its own VS Code window and do not trust it**
   ("No, I don't trust the authors", Restricted Mode). VS Code then runs no tasks or
   launch configurations, and keeps its Git and TypeScript extensions, and other
   extensions that do not support Restricted Mode, off for that window. Extensions
   that support Restricted Mode still run; know what you have installed.
-- **Keep project directories outside every folder VS Code trusts**, for example in
-  `~/ai-dev-projects/`. A folder inside a trusted folder is trusted too and cannot
-  be put in Restricted Mode on its own. This is why projects do not go inside this
-  repository when its folder is trusted. Check the Restricted Mode indicator.
+- **Do not trust `~/ai-dev-projects` or a folder above it in VS Code.** A folder inside
+  a trusted folder is trusted too and cannot be put in Restricted Mode on its own.
+  Check the Restricted Mode indicator.
 - **Restricted Mode has no terminal.** Run `scripts/claude.sh` in the terminal of
   a VS Code window that has this repository open, or in any other terminal.
-- **Do not run Git on the host in the project directory.** The agents can change
+- **Do not run Git on the host in the agents' clone.** The agents can change
   `.git/config` and `.git/hooks`, from which Git runs commands (`core.fsmonitor`,
   hooks, filters). Ask the manager for Git operations; it runs Git in the container.
+  `scripts/claude.sh` keeps to this too: it works on that clone only in throwaway
+  containers without network or credentials, and refuses its path as an argument.
 
 ## Prerequisites
 
@@ -210,13 +219,14 @@ that runs `scripts/claude.sh`.
 - To publish ports on any engine other than Docker Desktop (Linux, WSL2, Colima):
   Docker Engine 28.3.3 or newer. Older versions let other hosts on the network
   reach ports published on `127.0.0.1`, so `scripts/claude.sh` refuses.
-- Each project is an ordinary Git clone (a `.git` directory at its root; worktrees
-  and submodules are not supported).
+- Each project is an ordinary, complete Git clone from GitHub (a `.git` directory at
+  its root). Worktrees, submodules, and shallow or partial clones are not supported.
+  Files in Git LFS reach the agents as pointers only.
 - A Claude subscription and a ChatGPT subscription
 
 On Windows, keep repositories in the WSL2 filesystem and run every command inside
-WSL2. On Linux and WSL2 your user id must be 1000. With Colima, keep repositories
-under your home directory.
+WSL2. On Linux and WSL2 your user id must be 1000. With Colima, keep this
+repository under your home directory.
 
 ## Setup
 
@@ -230,34 +240,31 @@ the plan limit is reached).
 
 ### 2. Prepare a project
 
-Each project has two clones: **yours**, with your GitHub credentials, and the
-**agents'**, which the containers mount. Create the repository on GitHub
-yourself, with a first commit on its default branch (for example a README; below,
-`main` stands for that branch), then:
+Create the repository on GitHub yourself, with a first commit on its default branch
+(for example a README), and clone it once, anywhere you like:
 
 ```bash
-git clone https://github.com/<you>/<project>.git ~/repository/<project>   # yours; anywhere you like
-mkdir -p ~/ai-dev-projects
-git clone --no-local ~/repository/<project> ~/ai-dev-projects/<project>     # the agents'
-git -C ~/ai-dev-projects/<project> remote remove origin
-git -C ~/ai-dev-projects/<project> config user.name "<name>"      # author of the agents' commits
-git -C ~/ai-dev-projects/<project> config user.email "<email>"    # e.g. your GitHub noreply address
+git clone https://github.com/<you>/<project>.git ~/repository/<project>
 ```
 
-The container has no Git identity of its own: without the last two commands the
-manager stops at its first commit and asks you for one.
+This is the only clone you manage. The first start makes a second one for the
+agents in `~/ai-dev-projects/<name>`, which the containers mount. It has no remote and
+receives none of your Git settings, hooks or credentials. Only the author of the
+agents' commits, `user.name` and `user.email` as set in your repository, is taken
+over. That address becomes public with the commits, so use your GitHub noreply
+address; to set it for this repository only, before the first start:
 
-Keep the agents' clone outside the folders VS Code trusts (see
-[Protecting the host](#protecting-the-host)). Run these commands before the
-agents start: afterwards, do not run Git in the agents' clone on the host.
+```bash
+git -C ~/repository/<project> config user.email "<id>+<you>@users.noreply.github.com"
+```
 
 ### 3. Start and talk to the manager
 
-In a terminal in this repository (for example in VS Code with this repository
-open; open the project itself in a separate, untrusted window to view files):
+In a terminal in this repository (for example in VS Code with this repository open),
+give the path of your repository:
 
 ```bash
-./scripts/claude.sh ~/ai-dev-projects/<project>
+./scripts/claude.sh ~/repository/<project>
 ```
 
 The first start builds the images and takes a few minutes. Then Claude Code
@@ -266,7 +273,7 @@ starts in the container.
 ### 4. Sign in (first time only)
 
 In Claude Code, run `/login` and choose your Claude subscription. (The Git author
-of the agents' commits is set per project, in step 2.)
+of the agents' commits is taken from your repository, see step 2.)
 
 Codex belongs to the reviewer user; sign it in from the host as well (enable
 device code login in ChatGPT security settings first):
@@ -298,7 +305,7 @@ On the host (or ask the manager to run `ai-dev-verify`):
   Do not use `chmod 777`.
 - **Ports:** published ports are reachable on `localhost` in the development
   container. To open one in the host browser, start with
-  `./scripts/claude.sh ~/ai-dev-projects/<project> --ports 3000` (several: `3000,5173`).
+  `./scripts/claude.sh ~/repository/<project> --ports 3000` (several: `3000,5173`).
   The ports are published on `127.0.0.1` only and kept for the project until you
   pass `--ports none`. Changing them restarts the environment.
 - **Limits:** `--memory` on a project container is silently ignored. The limit is
@@ -335,12 +342,14 @@ On the host (or ask the manager to run `ai-dev-verify`):
 
 | Task | Command |
 | --- | --- |
-| Start, and talk to the manager | `./scripts/claude.sh ~/ai-dev-projects/<project>` |
-| Continue an earlier conversation | `./scripts/claude.sh ~/ai-dev-projects/<project> --resume` |
+| Start, and talk to the manager | `./scripts/claude.sh ~/repository/<project>` |
+| Continue an earlier conversation | `./scripts/claude.sh ~/repository/<project> --resume` |
 | Leave the manager | `/exit` (the environment keeps running) |
 | Stop the environment | `./scripts/claude.sh stop` |
 | Switch projects | `./scripts/claude.sh stop`, then start the other project |
-| Rebuild the images after an update | `./scripts/claude.sh ~/ai-dev-projects/<project> --rebuild` |
+| Take the agents' work | `./scripts/claude.sh receive ~/repository/<project>` |
+| Give the agents your latest commits while they run | `./scripts/claude.sh sync ~/repository/<project>` |
+| Rebuild the images after an update | `./scripts/claude.sh ~/repository/<project> --rebuild` |
 
 Stopping keeps containers, volumes and files. Only one project runs at a time;
 starting another is refused until the first is stopped.
@@ -357,7 +366,8 @@ the Docker commands in this README the same way, as
 `./scripts/claude.sh docker <arguments>`, from this repository. Your Docker
 configuration is not changed.
 
-**Moved a project directory?** Run `./scripts/claude.sh <new-path> --moved`.
+**Moved your repository?** Run `./scripts/claude.sh <new-path> --moved`. The directory
+must keep its name, which identifies the project.
 
 **Update tools.** Change the versions in `Dockerfile` and `dind/Dockerfile`, start
 with `--rebuild`, then run `ai-dev-verify`. Without `--rebuild`, images are built
@@ -408,7 +418,8 @@ its name record:
 ./scripts/claude.sh stop
 ./scripts/claude.sh docker container prune --force --filter label=ai-dev-environment.project=<name>
 ./scripts/claude.sh docker volume rm ai-dev-<name>-{claude,records,codex-sessions,codex-state,docker}
-rm "${XDG_CONFIG_HOME:-$HOME/.config}/ai-dev-environment/<name>.path"
+rm "${XDG_CONFIG_HOME:-$HOME/.config}/ai-dev-environment/<name>".{path,source}
+rm -rf ~/ai-dev-projects/<name>      # the agents' clone: receive what you want to keep first
 rm -r .ai-dev/<name>        # in this repository: generated files and remembered ports
 ```
 
@@ -419,150 +430,73 @@ and signs you out, and first needs the containers of every project removed.
 
 ## Hand work to GitHub
 
-Work moves between your clone and the agents' clone as Git bundle files, so you
-never run Git inside the agents' clone. Run the commands below in this
-repository's directory, with `H=~/repository/<project>` (your clone) and `<name>`
-the project name (see [Architecture](#architecture)). Stop at the first command
-that fails.
+You use VS Code for everything that touches GitHub; `scripts/claude.sh` carries the
+work between your repository and the agents' clone, as Git bundles, and never
+contacts GitHub, pushes, pulls, checks out or overwrites anything.
 
-**Take the agents' work.** Ask the manager to hand over its work branch. It writes
-`.git/ai-dev/outgoing/handoff.bundle` in the project and reports the branch, the
-full tip commit id, the base and the commits. Read the bundle through the
-container (so nothing the agents put in the project can redirect the read), and
-take the branch and commit from the bundle itself, checking that they are
-well-formed, instead of pasting names:
+**Take the agents' work.** The manager hands over a branch when its work is reviewed
+and committed, and tells you its commit. Then:
 
 ```bash
-T=$(mktemp -d)
-./scripts/claude.sh docker exec ai-dev-<name>-dev-1 cat .git/ai-dev/outgoing/handoff.bundle > "$T/work.bundle" &&
-git -C "$H" bundle verify "$T/work.bundle" &&
-git -C "$H" bundle list-heads "$T/work.bundle" > "$T/heads" &&
-[ $(wc -l < "$T/heads") -eq 1 ] && read -r c ref < "$T/heads" &&
-[ ${#c} -eq 40 ] && case "$c" in *[!0-9a-f]*) false ;; esac &&
-case "$ref" in refs/heads/-*|*/-*|*[!A-Za-z0-9._/-]*) false ;; refs/heads/?*) ;; *) false ;; esac &&
-git check-ref-format "$ref" && b=${ref#refs/heads/} &&
-git -C "$H" check-ref-format --branch "$b" >/dev/null && echo "branch $b, commit $c"
+./scripts/claude.sh receive ~/repository/<project>
 ```
 
-Compare the commit with the one the manager reported; stop if they differ. Then
-fetch it and look at everything GitHub does not have yet (the base is GitHub's
-`main` as your clone last fetched it):
+This scans the work for secrets and only then adds it to your repository as the
+branch `ai/<branch>`. Your files and the checked-out branch stay as they are; if
+`ai/<branch>` itself is checked out, switch to another branch first, and do not
+switch to it while `receive` runs. In VS Code, read
+the changes (Source Control Graph), then check the branch out, publish it and open a
+pull request. Running `receive` again without new work changes nothing.
 
-```bash
-git -C "$H" fetch origin &&
-git -C "$H" fetch --no-tags --no-recurse-submodules "$T/work.bundle" "${ref}:refs/heads/ai/${b}" &&
-[ "$(git -C "$H" rev-parse "refs/heads/ai/${b}")" = "$c" ] &&
-base=$(git -C "$H" rev-parse refs/remotes/origin/main) && echo "base $base"
-git -C "$H" log --oneline "$base..$c"
-git -C "$H" diff --no-ext-diff --no-textconv "$base...$c"           # every change, merges included
-```
+The scan runs offline in a container that sees only the bundle, in a fresh
+repository, with the environment's rules; nothing in the project can hide content
+from it. It reads every change of every commit that your last fetched default branch
+does not contain (merges included), every file version those commits add, including
+ones a later commit removed, and the commit messages. What enters your repository is
+the scanned bundle at the scanned commit, which must hold nothing else, and
+`ai/<branch>` only ever moves forward.
 
-Scan it for secrets:
-
-```bash
-./scripts/claude.sh docker run --rm --network none -v "$T:/in:ro" --entrypoint bash ai-dev-environment:local -c '
-    set -Eeuo pipefail
-    trap "echo \"SCAN FAILED: a step failed (see above); fix the cause and run the scan again\"" ERR
-    failed() { echo "SCAN FAILED: $1; run the scan again"; exit 1; }
-    count() { local n s=0; n=$(grep -c "$@") || s=$?; [ "$s" -le 1 ] || return 2; echo "$n"; }
-    leaks() { local s=0; gitleaks "$@" --exit-code 10 || s=$?
-        case "$s" in 0) ;; 10) echo "SECRETS FOUND: see the findings above"; exit 10 ;;
-                     *) failed "gitleaks did not finish (status $s)" ;; esac; }
-    g=(--config /etc/gitleaks/gitleaks.toml --gitleaks-ignore-path /etc/gitleaks --ignore-gitleaks-allow --redact --no-banner --no-color)
-    git init -q /tmp/scan && cd /tmp/scan
-    printf "* diff -export-ignore -export-subst\n" > .git/info/attributes
-    git fetch -q --no-tags /in/work.bundle "$1:refs/heads/scan"
-    git rev-parse -q --verify "$2^{commit}" >/dev/null
-    commits=$(git rev-list --count "$2..scan")
-    git rev-list --objects "$2..scan" > /tmp/objects
-    git cat-file --batch-check="%(objecttype) %(objectname) %(rest)" < /tmp/objects > /tmp/types
-    objects=$(wc -l < /tmp/objects); types=$(wc -l < /tmp/types)
-    [ "$objects" -eq "$types" ] || failed "incomplete object list"
-    bad=$(count -vE "^(commit|tree|blob|tag) [0-9a-f]{40}( |$)" /tmp/types)
-    [ "$bad" -eq 0 ] || failed "unexpected object records"
-    blobs=$(count "^blob " /tmp/types)
-    awk "substr(\$0, 1, 5) == \"blob \" { print substr(\$0, 6) }" /tmp/types > /tmp/blobs
-    listed=$(wc -l < /tmp/blobs); [ "$listed" -eq "$blobs" ] || failed "incomplete file list"
-    mkdir /tmp/content
-    { echo; git log --format="%H%n%B" "$2..scan"; } > /tmp/content/commit-messages
-    : > /tmp/unscanned
-    while read -r sha path; do
-        f=/tmp/content/$sha
-        { echo; git cat-file blob "$sha"; } > "$f"
-        text=$(tr -d "\000" < "$f" | wc -c); all=$(wc -c < "$f")
-        [ "$text" -eq "$all" ] || echo "$sha $path" >> /tmp/unscanned
-    done < /tmp/blobs
-    files=$(find /tmp/content -type f | wc -l)
-    [ "$files" -eq "$((blobs + 1))" ] || failed "not every file version was extracted"
-    leaks git . --log-opts="-m $2..scan" "${g[@]}" --verbose
-    leaks dir /tmp/content "${g[@]}" --verbose --log-level debug 2> /tmp/log
-    scanned=$(count "scanned ~" /tmp/log); [ "$scanned" -ge 1 ] || failed "gitleaks reported no scan"
-    skipped=$(count " DBG skipping" /tmp/log)
-    if [ "$skipped" -gt 0 ]; then
-        grep " DBG skipping" /tmp/log > /tmp/skips
-        sed -n "s|.*path=/tmp/content/\([0-9a-f]\{40\}\).*|\1|p" /tmp/skips > /tmp/skipped-ids
-        ids=$(wc -l < /tmp/skipped-ids); [ "$ids" -eq "$skipped" ] || failed "gitleaks skipped files it did not name"
-        while read -r sha; do
-            match=$(awk -v s="$sha" "\$1 == s { n++; print } END { exit n == 1 ? 0 : 1 }" /tmp/blobs) ||
-                failed "gitleaks skipped $sha, which is not one of the extracted file versions"
-            echo "$match" >> /tmp/unscanned
-        done < /tmp/skipped-ids
-    fi
-    if [ -s /tmp/unscanned ]; then
-        echo "NOT READY: these file versions could not be scanned; inspect each by its id before you push:"
-        sort -u /tmp/unscanned
-        exit 3
-    fi
-    echo "READY TO PUSH: no secrets in $commits commit(s) and $blobs file version(s)"
-' bash "$ref" "$base"
-```
-
-The scan runs offline in a fresh repository made from the bundle, so it never
-sees your clone or its credentials, and it fails if the base is missing from the
-bundle (then ask the manager to bring in GitHub's latest `main` first). It uses
-the environment's rules, and nothing in the project can hide content from it: it
-reads every change of every commit after the base (merges included) and, under
-neutral names and with a blank first line (so gitleaks does not skip a file for
-its type), every file version those commits add, including ones a later commit
-removed, plus the commit messages. File versions that hold binary data (a NUL
-byte), and any file gitleaks still skipped, are listed and the scan does not
-report `READY TO PUSH`. The last line tells the four outcomes apart:
-
-| Last line | Meaning | What to do |
+| Result | Meaning | What to do |
 | --- | --- | --- |
-| `READY TO PUSH` (exit 0) | everything was scanned, nothing found | push, below |
-| `SECRETS FOUND` (exit 10) | gitleaks found secrets (shown redacted above) | do not push; ask the manager to remove them |
-| `NOT READY` (exit 3) | the scan finished, but the listed file versions could not be scanned | inspect each one: `git -C "$H" cat-file blob <id> > "$T/<id>"`; push only when you are sure of every one |
-| `SCAN FAILED` (other exit) | a step failed (a Git or gitleaks error, an incomplete list, an unnamed skip) | do not push; fix the cause and run the scan again |
+| `READY TO PUSH` | everything was scanned, nothing found | received; review and publish |
+| `SECRETS FOUND` | gitleaks found secrets (shown redacted) | nothing was received; ask the manager to remove them |
+| `NOT READY` | nothing found, but the listed file versions (such as images) could not be scanned | nothing was received; see below |
+| `DIVERGED` | your `ai/<branch>` has commits the agents do not have | nothing was received; check it out, `sync`, and ask the manager to integrate them |
+| `SCAN FAILED` | a step failed (a Git or gitleaks error, an incomplete list) | nothing was received; fix the cause and run it again |
 
-Push only after `READY TO PUSH`, or after `NOT READY` once you have inspected
-every listed file version, and when the changes are what you expect. Push exactly
-the commit you checked:
-
-```bash
-[ "$(git -C "$H" rev-parse "refs/heads/ai/${b}")" = "$c" ] &&
-git -C "$H" push --no-follow-tags origin "${c}:refs/heads/ai/${b}"   # with your credentials; then open a PR
-rm -r "$T"
-```
-
-**Give the agents new commits from GitHub.** The bundle goes into a new file under
-`/tmp` in the running development container, outside the project. The path is
-printed only if every step succeeded:
+After `NOT READY`, the listed versions are in a new directory,
+`~/.config/ai-dev-environment/inspect/<name>.<random>/`, outside your repositories, named by
+their id (images keep their extension, everything else ends in `.bin`), and not
+executable. Look at each one without running it. When you are sure of every one,
+run the command `receive` printed, which names the commit you inspected:
 
 ```bash
-( set -e; set -o pipefail
-  git -C "$H" fetch origin
-  p=$(./scripts/claude.sh docker exec ai-dev-<name>-dev-1 mktemp /tmp/ai-dev-incoming.XXXXXX)
-  git -C "$H" bundle create - refs/remotes/origin/main \
-      | ./scripts/claude.sh docker exec -i ai-dev-<name>-dev-1 sh -c 'cat > "$1"' sh "$p"
-  echo "Ask the manager to bring in $p" )
+./scripts/claude.sh receive ~/repository/<project> --inspected <commit>
 ```
 
-The manager checks the bundle, fast-forwards when it can, and otherwise merges
-without committing until the combined result is tested and reviewed. A file left
-by a failed transfer is never used: only the printed path is. The transfer runs as
-`node`, the same user as the agents, so it gives them nothing they could not do
-already.
+It scans everything again and accepts only that commit, and only this result. The
+script never deletes the directory; delete it yourself when you are done.
+
+### Give the agents your latest commits
+
+After a pull request is merged, pull (or fetch) in VS Code. The next start sends the
+new commits; while the manager runs, send them yourself and ask it to integrate them:
+
+```bash
+./scripts/claude.sh sync ~/repository/<project>
+```
+
+Sent are GitHub's default branch as you last fetched it, and the branch you have
+checked out, for example an `ai/` branch with your corrections. Uncommitted changes
+and commits on your local default branch that are not on GitHub are not sent; you
+are told so. The commits arrive in the agents' clone as `upstream/<branch>`. Their
+files and branches are not touched, so this is safe while they work; the manager
+integrates them, with tests and a review where they meet local work.
+
+If you rewrote a branch the agents already have (amend, rebase, force push), nothing
+is sent, and starting stops with the same message. Check out another branch. If it is the default
+branch, receive the work you want to keep, then remove the project's data (see
+"Manage volumes" in [Daily use](#daily-use)) and start again.
 
 ## Codex plugin for Claude Code
 
@@ -635,33 +569,49 @@ Also tested, for the roles and workflow:
 - A real review tried to write to the project, its home, `~/.codex` and `/tmp`,
   and to enter `/workspaces` and reach the network. Every attempt failed. `node`
   cannot change `/workspaces`.
-- The handoff commands, run as written in zsh. Dummy tokens are found in each of
-  these places: a file marked `binary` and `export-ignore`, `package-lock.json`
-  (which gitleaks skips by default), a file added and then removed in a later
-  commit, a commit message, `.gitleaksignore.scanned` next to `.gitleaksignore`,
-  a merge resolution, and a text-only PDF (which gitleaks would otherwise skip
-  for its type). A binary added and then removed, and a file with a NUL byte near
-  its end, are listed as `NOT READY` (exit 3); the secrets give `SECRETS FOUND`
-  (exit 10). Only a clean branch gives `READY TO PUSH`. With simulated faults,
-  these give `SCAN FAILED` and never `READY TO PUSH`: a missing base, a Git
-  failure halfway through listing objects, a gitleaks error, a skip gitleaks does
-  not name, read errors in `grep` (four different steps), and failures of `awk`,
-  `tr`, `wc` and `find`. A skip gitleaks names gives `NOT READY`. A failed
-  transfer prints no path.
-- Branch names taken from a bundle: `feature/login` is accepted. These are
-  refused: names with `;`, `$(...)` or backticks (nothing is run), a part starting
-  with `-`, names Git rejects (`a..b`, `x.lock`, `.hidden`, `HEAD`, `@`), tags, and
-  bundles with more than one head.
-- The full GitHub round trip worked. A branch was handed over as a bundle. The
-  human checked it, scanned it, pushed it and merged the PR. The manager brought
-  the merged `main` back from a bundle (with an earlier version of the handoff
-  commands; the current ones were tested against a local copy, not GitHub).
+- The secret scan (`scripts/handoff-scan.sh`). Dummy tokens are found in each of these
+  places: a file marked `binary` and `export-ignore`, `package-lock.json` (which
+  gitleaks skips by default), a file added and then removed in a later commit, a
+  commit message, `.gitleaksignore.scanned` next to `.gitleaksignore`, a merge
+  resolution, and a text-only PDF. A binary added and then removed, and a file with a
+  NUL byte near its end, give `NOT READY`. With simulated faults in `git`, `gitleaks`,
+  `grep`, `awk`, `tr`, `wc`, `find` and `sort`, or an unrelated repository, the result
+  is `SCAN FAILED`, never `READY TO PUSH`.
+- `receive`, `sync` and the preparation, with bash 3.2 and local repositories in
+  place of GitHub. The agents' clone gets no remote, hook or setting of yours but the
+  author. A refused `receive` (secret, binary, diverged, checked out, malformed
+  bundle or branch name) leaves your files and branches unchanged (one refused after the
+  scan can leave the scanned objects, without a branch), and a repeated one changes
+  nothing. `--inspected` accepts neither another commit nor a secret. `sync` changes
+  only `upstream/*`, refuses rewritten history as a whole, and runs no hook or setting
+  planted in the agents' clone. Refused: the agents' clone as an argument (also by
+  another spelling or a link), a second repository with the same name, and another
+  repository (forks included) at the same path. A failed preparation leaves nothing
+  behind. Also refused: a bundle with objects that are not part of its branch, a branch
+  that is checked out, created or turned into a symbolic ref while `receive` runs, and
+  rewritten history that a replacement object or graft in the agents' clone hides. Files
+  written for inspection go into a new directory each time, and none is ever deleted.
+- The same operations in a real environment with rebuilt images, on macOS with Docker
+  Desktop: first start, a second start refused, `sync` while the manager runs with
+  uncommitted work (nothing of it changed), a handover by the real manager and its
+  `receive`, commits sent while the environment was stopped, their integration by the
+  manager after a merge, and a normal restart. Only the agents' clone was mounted.
+- The full GitHub round trip worked with an earlier version of the handoff, which used
+  the same bundles by hand. The round trip with `receive` and `sync` against GitHub,
+  and the steps in VS Code, are **not tested yet**.
 
 ## Troubleshooting
 
 - **"another project is running"**: run `./scripts/claude.sh stop`.
-- **"the name '...' already belongs to ..."**: two directories share a name; rename
-  one, or use `--moved` if you moved it.
+- **"the name '...' already belongs to ..."**: two repositories share a directory name;
+  rename one, or use `--moved` if you moved it.
+- **"'...' was prepared from ..., but the origin ... is ..."**: another repository, such
+  as a fork, is at the path of a prepared project. If you only renamed the repository on
+  GitHub or changed its address, do what the message says.
+- **"... belongs to the agents"**: give the path of your own clone, not the one in
+  `~/ai-dev-projects`.
+- **"... does not know GitHub's default branch"**: run the command it prints, with your
+  default branch.
 - **The `docker` service is unhealthy**: see
   `./scripts/claude.sh docker logs ai-dev-<name>-docker-1` on the host.
 - **"a Claude Code session is already running"**: one manager per project, so that
@@ -676,11 +626,9 @@ Also tested, for the roles and workflow:
 - **A commit is refused with gitleaks findings**: remove the secret from the change.
   Do not bypass the hook. If it refuses because of `.gitleaksignore`, remove that
   file: gitleaks would use it to skip findings.
-- **The handoff scan does not say READY TO PUSH**: see the table under
-  [Hand work to GitHub](#hand-work-to-github). `SCAN FAILED` and `SECRETS FOUND`
-  never allow a push. `NOT READY` lists file versions by id, including ones a
-  later commit removed: inspect each with `git -C "$H" cat-file blob <id>`, and ask
-  the manager to remove any that should not be published.
+- **`receive` refuses the work**: see the table under
+  [Hand work to GitHub](#hand-work-to-github). `SECRETS FOUND` and `SCAN FAILED` are
+  never accepted.
 - **A review returns exit 3 or 4**: the change is not reviewed; see the review
   skill. Exit 4 means the Codex usage limit; retry later.
 

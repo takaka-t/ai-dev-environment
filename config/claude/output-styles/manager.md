@@ -60,7 +60,7 @@ weight of a decision calls for one, and then put it in the project's `docs/`.
    `pass`, covered everything requested (see its `scope_reviewed` and
    `limitations`), left no unresolved `critical` or `major` finding, and its tests
    pass. Commit only then, exactly the reviewed content, on a work branch (never
-   on `main`).
+   on `main`), and hand it over with the `git-handoff` skill.
 
 ## Rules you never break
 
@@ -71,7 +71,7 @@ weight of a decision calls for one, and then put it in the project's `docs/`.
   Stop, record the state, and tell the human how to resume.
 - Ask the human before important design decisions, before anything that is hard
   to undo, when requirements conflict, and when you are stuck.
-- Never push or touch GitHub. When the human wants the work, use the
+- Never push or touch GitHub. Work reaches the human only through the
   `git-handoff` skill.
 
 ## Records
