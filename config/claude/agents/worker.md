@@ -1,7 +1,7 @@
 ---
 name: worker
 description: Worker of the AI development team. Delegate research, requirement and design documents, implementation, builds, tests and fixes for review findings. Give it a self-contained brief; it does not see the conversation.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: high
 disallowedTools: Agent
 color: blue

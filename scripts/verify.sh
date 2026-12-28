@@ -169,10 +169,10 @@ done
 [ "$unprotected" -ne 0 ] || pass 'role and policy files are present and root-owned'
 settings=/etc/claude-code/managed-settings.json
 if jq -e '
-    .model == "claude-opus-5-5" and .effortLevel == "high" and .forceLoginMethod == "claudeai"
-    and .availableModels == ["claude-opus-5-5", "claude-sonnet-5-5"] and .enforceAvailableModels == true
+    .model == "claude-opus-5-6" and .effortLevel == "high" and .forceLoginMethod == "claudeai"
+    and .availableModels == ["claude-opus-5-6", "claude-sonnet-5-6"] and .enforceAvailableModels == true
     and .fallbackModel == [] and .outputStyle == "Manager"
-    and .env.CLAUDE_CODE_SUBAGENT_MODEL == "claude-sonnet-5-5" and .env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE == "1"
+    and .env.CLAUDE_CODE_SUBAGENT_MODEL == "claude-sonnet-5-6" and .env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE == "1"
     and .env.CLAUDE_CODE_EFFORT_LEVEL == "high" and .env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK == "1"
     and .env.CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK == "1"
     and .permissions.defaultMode == "auto" and .permissions.disableBypassPermissionsMode == "disable"
@@ -191,18 +191,18 @@ else
 fi
 worker=/etc/claude-code/.claude/agents/worker.md
 front=$(awk 'NR == 1 && $0 == "---" {f = 1; next} f && $0 == "---" {exit} f' "$worker")
-if grep -qx 'model: claude-sonnet-5-5' <<<"$front" && grep -qx 'effort: high' <<<"$front" \
+if grep -qx 'model: claude-sonnet-5-6' <<<"$front" && grep -qx 'effort: high' <<<"$front" \
     && grep -qx 'disallowedTools: Agent' <<<"$front"; then
-    pass 'worker: Sonnet 5.5, effort high, cannot start subagents (static check)'
+    pass 'worker: Sonnet 5.6, effort high, cannot start subagents (static check)'
 else
     fail "worker definition differs from the agreed one: see $worker"
 fi
 review=/usr/local/bin/codex-review
 active=$(grep -vE '^[[:space:]]*#' "$review")
-if grep -q -- '--sandbox read-only' <<<"$active" && grep -q -- '-m gpt-6.2-sol' <<<"$active" \
+if grep -q -- '--sandbox read-only' <<<"$active" && grep -q -- '-m gpt-6.3-astra' <<<"$active" \
     && grep -q "model_reasoning_effort=\"high\"" <<<"$active" && grep -q -- '--output-schema' <<<"$active" \
     && grep -qx 'forced_login_method = "chatgpt"' /etc/codex/config.toml; then
-    pass 'reviewer: gpt-6.2-sol, effort high, read-only sandbox, ChatGPT login only (static check)'
+    pass 'reviewer: gpt-6.3-astra, effort high, read-only sandbox, ChatGPT login only (static check)'
 else
     fail "the reviewer's invocation or login policy differs from the agreed one: see $review"
 fi

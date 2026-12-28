@@ -3,15 +3,21 @@
 # (Claude Code in the container). Run it on the host, for example in the VS Code
 # terminal.
 #
-#   scripts/claude.sh <project-dir>                start if needed, new conversation
-#   scripts/claude.sh <project-dir> --resume       pick an earlier conversation
-#   scripts/claude.sh <project-dir> --ports 3000,5173
+#   scripts/claude.sh <your-clone>                 start if needed, new conversation
+#   scripts/claude.sh <your-clone> --resume        pick an earlier conversation
+#   scripts/claude.sh <your-clone> --ports 3000,5173
 #                                                  also publish these ports on 127.0.0.1
 #                                                  (kept until changed; --ports none)
-#   scripts/claude.sh <project-dir> --rebuild      rebuild the images first (after updates)
-#   scripts/claude.sh <project-dir> --moved        the repository was moved
+#   scripts/claude.sh <your-clone> --rebuild       rebuild the images first (after updates)
+#   scripts/claude.sh <your-clone> --moved         your clone was moved
+#   scripts/claude.sh receive <your-clone>         scan the agents' work and take it as ai/<branch>
+#        [--inspected <commit>]                    ... after inspecting what could not be scanned
+#   scripts/claude.sh sync <your-clone>            give the agents your latest commits
 #   scripts/claude.sh stop                         stop the running project (all kept)
 #   scripts/claude.sh docker <arguments>           run a docker command the same way
+#
+# <your-clone> is the repository you cloned from GitHub. The agents never see it: they
+# work in a clone of their own, which scripts/handoff.sh prepares and connects.
 #
 # Written for bash 3.2 (macOS) and newer. On Windows, run it inside WSL2.
 set -euo pipefail
@@ -26,9 +32,10 @@ MIN_ENGINE_FOR_PORTS=28.3.3
 
 die() { echo "error: $*" >&2; exit 1; }
 warn() { echo "warning: $*" >&2; }
+. "$ROOT/scripts/handoff.sh"
 
 usage() {
-    sed -n '6,14p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '6,17p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
@@ -85,6 +92,7 @@ release_lock() {
 watcher=
 cleanup() {
     [ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true
+    handoff_cleanup
     release_lock
     [ -z "$DOCKER_CLEAN_DIR" ] || rm -rf "$DOCKER_CLEAN_DIR"
 }
@@ -173,6 +181,31 @@ if [ "${1:-}" = stop ]; then
     exit 0
 fi
 
+# These two only connect the clones: they need no running environment, and are safe
+# while a Manager works.
+case "${1:-}" in
+    receive)
+        shift
+        inspected=
+        case $# in
+            1) ;;
+            3) [ "$2" = --inspected ] || usage
+               inspected=$3
+               is_commit_id "$inspected" || die "--inspected takes the full commit id" ;;
+            *) usage ;;
+        esac
+        resolve_project "$1" 0
+        require_clone
+        receive_work "$inspected"
+        exit 0 ;;
+    sync)
+        [ $# -eq 2 ] || usage
+        resolve_project "$2" 0
+        require_clone
+        sync_clone
+        exit 0 ;;
+esac
+
 moved=0 resume=0 rebuild=0 ports_arg= ports_given=0 project_arg=
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -187,11 +220,9 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$project_arg" ] || usage
 
-case "$project_arg$ROOT$CONFIG_DIR" in
-    *[[:cntrl:]]*) die "paths must not contain control characters" ;;
-esac
-[ -d "$project_arg" ] || die "not a directory: $project_arg"
-project=$(cd "$project_arg" && pwd -P)
+# From here on, "project" is the agents' clone, the only one that is mounted.
+resolve_project "$project_arg" "$moved"
+project=$clone
 config_dir=$(cd "$CONFIG_DIR" && pwd -P)
 
 # Never mount the home directory, /, or anything that contains this repository.
@@ -212,27 +243,16 @@ case "$project/" in
     "$config_dir"/*) die "refusing to mount a directory inside $config_dir" ;;
 esac
 
-# Git is not run on the host here: the agents control the repository's settings.
-if [ ! -d "$project/.git" ] || [ -L "$project/.git" ]; then
-    die "not the root of a Git clone (no .git directory): $project
-Specify the repository root. Worktrees and submodules (a .git file) are not supported."
-fi
-
 case "$project$CONFIG_DIR" in
     *[\"\$\\\&\|]*) die "paths must not contain \" \$ \\ & or |" ;;
 esac
 
-base=$(basename "$project")
-name=$(printf '%s' "$base" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -c 'a-z0-9_-' '-')
-[[ "$name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] \
-    || die "directory name must start with a letter or digit: $base"
-
 # State volumes are keyed by name, so a second directory with the same name must
 # not silently inherit the first one's conversations.
 path_file="$CONFIG_DIR/$name.path"
-if [ -f "$path_file" ] && [ "$(cat "$path_file")" != "$project" ] && [ "$moved" -ne 1 ]; then
+if [ -f "$path_file" ] && [ "$(cat "$path_file")" != "$project" ]; then
     die "the name '$name' already belongs to $(cat "$path_file")
-If you moved that repository, run again with --moved. Otherwise rename this directory."
+Rename your directory to use it as another project."
 fi
 
 check_single "$name"
@@ -270,6 +290,8 @@ session_refused() {
 terminal closed without /exit). Use that terminal, or end it with: $0 stop"
 }
 ! session_running || session_refused
+
+if [ -d "$clone/.git" ] && [ ! -L "$clone/.git" ]; then sync_clone; else prepare_clone; fi
 
 output="$ROOT/.ai-dev/$name"
 mkdir -p "$output"
