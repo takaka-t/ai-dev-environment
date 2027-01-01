@@ -75,7 +75,8 @@ if [ "$skipped" -gt 0 ]; then
     sed -n "s|.*path=/tmp/content/\([0-9a-f]\{40\}\).*|\1|p" /tmp/skips > /tmp/skipped-ids
     ids=$(wc -l < /tmp/skipped-ids); [ "$ids" -eq "$skipped" ] || failed "gitleaks skipped files it did not name"
     while read -r sha; do
-        match=$(awk -v s="$sha" "\$1 == s { n++; print } END { exit n == 1 ? 0 : 1 }" /tmp/blobs) ||
+        # Compared as text: awk would take two ids made of digits only for numbers.
+        match=$(awk -v s="$sha" "(\"x\" \$1) == (\"x\" s) { n++; print } END { exit n == 1 ? 0 : 1 }" /tmp/blobs) ||
             failed "gitleaks skipped $sha, which is not one of the extracted file versions"
         echo "$match" >> /tmp/unscanned
     done < /tmp/skipped-ids
