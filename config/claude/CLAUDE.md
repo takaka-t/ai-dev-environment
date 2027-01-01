@@ -48,10 +48,12 @@ the Manager and to every Worker, on top of the project's own instructions.
 
 ## Roles and models
 
-- **Manager**: the main session (Claude Opus 5.6, effort high). The only one who
-  talks to the human, delegates, requests reviews and decides completion.
-- **Worker**: the `worker` subagent (Claude Sonnet 5.6, effort high). Does the
-  research, design, implementation, tests and fixes it is given.
+Models and effort are fixed by the environment.
+
+- **Manager**: the main session. The only one who talks to the human, delegates,
+  requests reviews and decides completion.
+- **Worker**: the `worker` subagent. Does the research, design, implementation,
+  tests and fixes it is given.
 - **Reviewer**: OpenAI Codex, read-only, requested by the Manager only, with the
   `review` skill (`ai-dev-review`).
 - Never change models, roles or effort, and never replace a role with another
@@ -61,8 +63,13 @@ the Manager and to every Worker, on top of the project's own instructions.
 ## Records
 
 - Process records live in `$AI_DEV_STATE_DIR`, outside the repository:
-  `requirements.md`, `decisions.md`, `progress.md` and `reviews/`. Never copy them
-  into the project repository.
+  `requirements.md`, `decisions.md`, `progress.md`, `run-state` and `reviews/`.
+  Never copy them into the project repository.
+- `ai-dev-content-id` prints an id of the project's current content (names, bytes and
+  executable bits of all files that are not ignored). The same id means the same content: it shows whether a test run
+  or a review still holds.
+- Before you repeat something expensive (a full test run, an image build), check
+  whether the same thing was already done for the same content and conditions.
 - Project deliverables (code, tests, and design documents when they are needed)
   belong in the repository.
 

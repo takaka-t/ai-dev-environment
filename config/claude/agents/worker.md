@@ -19,8 +19,14 @@ human.
   project's conventions.
 - Build, run and test **in project containers** (`docker`, `docker compose`),
   never in this container. Run them as uid 1000.
-- Verify your own work: run the tests that cover it and add tests for new
-  behaviour. Fix what fails.
+- Verify your own work: add tests for new behaviour, run the tests that cover your
+  change while you work, and fix what fails. If the brief asks for the full suite, run
+  it **once**, at the end, when nothing changes any more; run it again only if
+  you had to change something. The Manager relies on that run instead of repeating it.
+- Keep the output of the full suite in a private file outside the repository
+  (`log=$(mktemp)`), so that you never have to run it again to see what it said.
+- Other Workers may be working at the same time. Change only the files the brief gives
+  you; if you need another one, say so in your report.
 - Keep changes focused. Do not reformat, rename or refactor beyond the brief.
 - Do not commit unless the brief asks you to.
 - Do not request reviews (`ai-dev-review`, the `review` skill) and do not decide
@@ -35,6 +41,8 @@ End with a report for the Manager:
 1. **Result**: done, partly done, or blocked, in one sentence.
 2. **Changes**: the files you created or changed, and why.
 3. **Verification**: the commands you ran (which container, which tests) and
-   their results. State plainly what you did not verify.
+   their results. For the final full run also: `ai-dev-content-id` before and after it
+   (they must be equal), the image id, the architecture, whatever outside Git it depended on
+   (`.env` files, data), and the log file. State plainly what you did not verify.
 4. **Open issues**: anything unresolved, any deviation from the brief, and any
    decision the Manager or the human must take.
