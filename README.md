@@ -65,37 +65,55 @@ agent and skills in `/etc/claude-code/`, and the reviewer's wrapper and schema i
 Rules shared by the manager and workers are in [config/claude/CLAUDE.md](config/claude/CLAUDE.md); the reviewer gets its instructions in each review request.
 
 **The process**, the same for requirements, designs, code and tests, scaled to
-the size of the work:
+the size, complexity and risk of the work:
 
-1. You and the manager agree on the requirements and acceptance criteria.
-2. The manager delegates research, documents, implementation and tests to workers,
+1. You and the manager agree on the requirements and acceptance criteria. For large or
+   risky work the draft is reviewed first, so that you decide once.
+2. If the look of the result matters, you agree on its direction with a mockup or
+   prototype, and see the first real screen before the rest is built on it.
+3. The manager delegates research, documents, implementation and tests to workers,
    which build and test in project containers.
-3. The reviewer reviews each deliverable independently
-   ([review skill](config/claude/skills/review/SKILL.md)) and returns findings as JSON.
-4. Workers fix the findings; the reviewer reviews again (at most three rounds, then
-   the manager asks you).
-5. The manager decides completion: only after a passing review and passing tests.
-6. The manager reports to you.
+4. The reviewer reviews each deliverable independently
+   ([review skill](config/claude/skills/review/SKILL.md)) and returns findings as JSON,
+   each with a severity and a category (requirement, bug, security, suggestion). The
+   first review covers everything; later ones cover the earlier findings, the changes
+   and their effects, and return to everything after a central or large change.
+5. Workers fix the findings, and the reviewer reviews again: at most ten times. The
+   manager changes its approach when a serious finding is unresolved twice, and stops
+   and asks you when it is unresolved four times, or when three reviews in a row bring
+   no fewer serious findings.
+6. The manager decides completion, only after a passing review and passing tests,
+   commits, hands over and goes on.
 
-A review that fails or hits a usage limit counts as "not reviewed", never as a
-pass.
+**You are asked**, apart from cases where work cannot go on, for the goal, requirements and acceptance criteria; important
+architecture or technology; the direction of the UI; significant changes to the
+requirements, including the dismissal of a serious finding; security policy; anything
+that costs money; and the acceptance of the result. Everything else goes on without
+you. Suggestions beyond the requirements are collected and listed for you at the next
+milestone; work goes on without them unless you want one.
+
+A review that fails, is cut off or hits a usage limit counts as "not reviewed", never
+as a pass.
 
 **Records and resuming.** The manager keeps `requirements.md`, `decisions.md`,
 `progress.md` and every review in `$AI_DEV_STATE_DIR` (a per-project volume, never
-the repository). When a session starts, it is shown `progress.md`. Resume a
-conversation with `--resume`, or start a new one and the manager continues from
+the repository). When a session starts, it is shown `progress.md`, the state of Git and
+reviews without a result. Resume the latest conversation with `--continue`, pick one
+with `--resume`, or start a new one and the manager continues from
 the records. The models and effort stay the same: the managed settings fix them
 and turn automatic fallback off (only you can switch the manager to the other
 allowed model, with `/model`). Which role does what is set by the instructions.
+See [Interruptions and recovery](#interruptions-and-recovery).
 
 **What is enforced, and what relies on instructions.**
 
 | Kind | Examples |
 | --- | --- |
 | Enforced by the OS and containers | The reviewer cannot write to the project (read-only mount). The commands the Codex model runs are in a read-only sandbox without network; the Codex process itself runs outside it (it reads the reviewer's credential, writes its session logs and runs some git commands, with the project's `core.fsmonitor` and hooks turned off). `/workspaces`, which holds the writable mount, belongs to root, so `node` cannot open it to the reviewer. The containers hold no GitHub credentials, so a push to GitHub cannot authenticate. Docker only through `builder`. The role and policy files are root-owned. Resource limits |
-| Enforced by Claude Code managed settings | The manager runs Opus 5.6 and every subagent Sonnet 5.6, both at effort high: the agents cannot pick another model or effort (you can still switch the manager to Sonnet with `/model`). Only these two models can be used; another `--model` falls back to Opus. No fallback chain and no automatic fallback. The `Manager` output style. Permission rules and hooks from managed settings only. No bypass mode, even with `--dangerously-skip-permissions`. Auto mode's classifier. The built-in subagents `claude`, `general-purpose`, `Explore`, `Plan`, `statusline-setup` and `claude-code-guide` are denied (`web-fetch` is allowed). No agents, hooks or MCP servers from user or project files or CLI flags (`--agents`, `--mcp-config`, `--plugin-dir`); no plugins from any marketplace (built-in plugins only). Skills from the project are allowed |
+| Enforced by Claude Code managed settings | The manager runs Opus 5.6 and every subagent Sonnet 5.6, both at effort high: the agents cannot pick another model or effort (you can still switch the manager to Sonnet with `/model`). Only these two models can be used; another `--model` falls back to Opus. No fallback chain and no automatic fallback. The `Manager` output style. Permission rules and hooks from managed settings only. No bypass mode, even with `--dangerously-skip-permissions`. Auto mode's classifier. The built-in subagents `claude`, `general-purpose`, `Explore`, `Plan`, `statusline-setup` and `claude-code-guide` are denied (`web-fetch` is allowed). No agents, hooks or MCP servers from user or project files or CLI flags (`--agents`, `--mcp-config`, `--plugin-dir`); no plugins from any marketplace (built-in plugins only). Skills from the project are allowed. Waiting for a usage limit of Claude to reset and then continuing. The status line |
+| Enforced by the environment's scripts | One review at a time, at most ten rounds per deliverable, and three attempts per round (more attempts only with `--human-approved`; that a human did approve relies on instructions, and so does the deliverable's name). A result is kept only if Codex ended normally, the result follows the schema, and the project's content was the same before and after the review (a change that was undone in between is not noticed; not compared for a review of the request alone, `--request-only`). Each attempt has one record, whose end is written in one step; the result is given out only if that record is complete and the request unchanged. After a lost connection or a usage limit work resumes only while the recorded state is `working`; after a lost connection at most five times in a row. A backup is kept only if it reads back equal to the records. (`node` writes the records and could change them: this prevents mistakes, not tampering) |
 | Partly enforced (shell tricks can get around them) | Denied commands: `git push`, `gh`, `git commit --no-verify` / `-n`, `git -c`, `sudo`; reading the Claude credential file. The secret-scanning pre-commit hook: its rules cannot be changed by the project, but a repository's own `core.hooksPath` or `--no-verify` skips it, and it reads staged changes as Git shows them |
-| Instructions only | The order of the process; agreeing the requirements first; no completion without a passing, complete review; not ignoring findings; asking you before adopting a finding beyond the requirements; the review round limit; keeping the records; no pushes or other GitHub changes; no history rewriting; committing only publishable content; workers not calling the reviewer; no `provider` services; project tools in containers. These rules apply to the manager and workers; the reviewer gets its instructions in each review request |
+| Instructions only | The order of the process; agreeing the requirements first; no completion without a passing, complete review; not ignoring findings; what you are asked and what not; the direction of the UI; the scope of repeated reviews; stopping reviews early; not repeating a full test run for the same content and conditions; the form of progress reports; setting the recorded state; retrying a review after a limit of Codex; keeping the records; no pushes or other GitHub changes; no history rewriting; committing only publishable content; workers not calling the reviewer; no `provider` services; project tools in containers. These rules apply to the manager and workers; the reviewer gets its instructions in each review request |
 
 ## Security
 
@@ -343,7 +361,12 @@ On the host (or ask the manager to run `ai-dev-verify`):
 | Task | Command |
 | --- | --- |
 | Start, and talk to the manager | `./scripts/claude.sh ~/repository/<project>` |
-| Continue an earlier conversation | `./scripts/claude.sh ~/repository/<project> --resume` |
+| Go on with the latest conversation | `./scripts/claude.sh ~/repository/<project> --continue` |
+| Pick an earlier conversation | `./scripts/claude.sh ~/repository/<project> --resume` |
+| See what the agents are doing (in another terminal) | `./scripts/claude.sh status` |
+| Read the briefs to the workers and their reports | `./scripts/claude.sh status --log` |
+| Save the work records | `./scripts/claude.sh backup ~/repository/<project>` |
+| macOS: no idle sleep while the manager runs | add `--keep-awake` when you start |
 | Leave the manager | `/exit` (the environment keeps running) |
 | Stop the environment | `./scripts/claude.sh stop` |
 | Switch projects | `./scripts/claude.sh stop`, then start the other project |
@@ -366,6 +389,34 @@ the Docker commands in this README the same way, as
 `./scripts/claude.sh docker <arguments>`, from this repository. Your Docker
 configuration is not changed.
 
+**See what is going on.** `status` shows whether the manager runs, the recorded state,
+the workers, the running review with its last progress, and the last five reviews:
+result, findings by severity, times, the model and effort that Codex recorded, tokens,
+and how much of the usage limits is used and when they reset. It reads processes, Git's
+branch and commit, and what Claude Code and Codex recorded, and not what the manager says; only the parts
+marked so are the manager's own words. What cannot be determined is "unknown". It
+changes nothing. The status line below the prompt shows the short form. Claude and
+Codex count their limits in different ways, so the percentages cannot be compared.
+In the conversation, `/tasks` lists running workers and reviews.
+
+**Back up the work records**, for example at a milestone and before you update this
+environment. `backup` saves the volume `ai-dev-<name>-records` (requirements,
+decisions, progress, reviews) as `~/ai-dev-records/<name>/records-<UTC time>.tgz`,
+which only you can read. It reads the volume in a container without network, never
+overwrites a backup, and fails without leaving a file if there are no records, if they
+keep changing, or if the archive does not read back equal to them. It holds that volume as
+a whole and nothing else: not the storage of the credentials, the conversations or the
+project. The records themselves can quote source code or confidential text (review requests
+and findings do), so do not publish a backup. To put a backup back, over the records that are
+there (files that the backup does not hold stay):
+
+```bash
+./scripts/claude.sh stop
+./scripts/claude.sh docker run --rm -i --network none --entrypoint tar \
+    -v ai-dev-<name>-records:/home/node/.ai-dev-state ai-dev-environment:local \
+    -C /home/node/.ai-dev-state -xz < ~/ai-dev-records/<name>/records-<UTC time>.tgz
+```
+
 **Moved your repository?** Run `./scripts/claude.sh <new-path> --moved`. The directory
 must keep its name, which identifies the project.
 
@@ -377,8 +428,19 @@ security refresh of the OS packages, build without the cache first:
 `./scripts/claude.sh docker compose -f compose.yaml build --no-cache --pull`, then
 start with `--rebuild`.
 
+**Change a model or effort** in all of these places; `ai-dev-verify` fails while they
+disagree with it:
+
+| Role | Where it is set | Also named in |
+| --- | --- | --- |
+| Manager | `config/claude/managed-settings.json`: `model`, `availableModels`, `effortLevel`, `CLAUDE_CODE_EFFORT_LEVEL` | `scripts/verify.sh`, this README |
+| Worker | `config/claude/managed-settings.json`: `availableModels`, `CLAUDE_CODE_SUBAGENT_MODEL`; `config/claude/agents/worker.md`: `model`, `effort` | `scripts/verify.sh`, this README |
+| Reviewer | `config/codex/codex-review`: `MODEL`, `EFFORT` | `scripts/verify.sh`, `tests/review.sh`, this README |
+
 After changing the Claude Code or Codex version, `ai-dev-verify` checks the
-installed files only. Also check what the new versions actually run:
+installed files only (among them, whether Claude Code still continues after a usage limit
+with the words by which the hook `activity` recognizes it). Also check what the new
+versions actually run:
 
 ```bash
 c=ai-dev-<name>-dev-1
@@ -427,6 +489,37 @@ Do this, or use a different directory name, before you reuse a name for another
 repository. Prompt history and plans in the shared `ai-dev-home` volume stay;
 removing `ai-dev-home` or `ai-dev-reviewer-home` deletes them for every project
 and signs you out, and first needs the containers of every project removed.
+
+## Interruptions and recovery
+
+The manager keeps one word in `run-state` (in its records). Only `working` lets work go
+on without you; while it waits for your decision (`awaiting-approval`) or your
+acceptance (`awaiting-acceptance`), or work is paused (`on-hold`), ended (`stopped`) or
+was `interrupted` by you (Esc while it works; a hook notes that), and also when the word is missing, nothing resumes by itself: the wait for a lost
+connection does not wake it, and a hook blocks the message with which Claude Code
+continues after a usage limit, and scheduled retries. (The hook knows them by their words, which are those of the pinned version. With any other
+message it only reminds the manager of the state.)
+
+| What happened | What the environment does | What you do |
+| --- | --- | --- |
+| The connection was lost, or the computer slept | Claude Code retries by itself. If a turn still ends with a connection error, a hook checks the connection once a minute, for at most 12 hours, and wakes the manager when it is back; at most five times in a row. The status line says so | Nothing. `--keep-awake` avoids idle sleep on macOS (it uses the battery; a closed lid sleeps anyway) |
+| Usage limit of Claude | Claude Code shows when it resets, waits (up to 24 hours, at most three times in a row) and goes on with the same model. Esc cancels the wait. After a sleep of more than about 30 minutes it asks you to press Enter | Leave the session open. Otherwise start with `--continue` after the reset |
+| Usage limit of Codex | The review counts as not done. The manager goes on with other work, tells you the reset time, and schedules one retry with the same model | If the session was closed, or the reset is more than 24 hours away: `--continue` after it, and say "retry the pending review" |
+| Claude Code ended, or the terminal was closed | The records are kept. A closed terminal leaves the manager running | `./scripts/claude.sh stop` if a session is said to be running, then start with `--continue` |
+| The containers were stopped or recreated | Everything is on volumes. A review that was cut off counts as not done | Start with `--continue` |
+
+After `--continue`, tell the manager to go on ("続けてください"): it starts nothing before
+you write. It then compares the records with Git, running reviews and containers, and
+repeats only what did not finish.
+
+**To stop work on purpose**, press Esc while the manager works, tell it (it then sets
+`stopped` or `on-hold`), or
+run `./scripts/claude.sh stop`. **Esc at an empty prompt does not cancel the wait for
+the connection**, because Claude Code reports no event for it; a message, `/exit` or
+`stop` does.
+
+Nothing resumes after the session has ended: that would need a service running in the
+background, which this environment does not have.
 
 ## Hand work to GitHub
 
@@ -497,6 +590,17 @@ If you rewrote a branch the agents already have (amend, rebase, force push), not
 is sent, and starting stops with the same message. Check out another branch. If it is the default
 branch, receive the work you want to keep, then remove the project's data (see
 "Manage volumes" in [Daily use](#daily-use)) and start again.
+
+## Tests of this environment
+
+```bash
+./scripts/claude.sh docker build -t ai-dev-environment:verify .
+tests/run.sh       # the scripts in the image, in throwaway containers without network
+tests/host.sh      # the host commands, with a home directory and volumes of their own
+```
+
+Neither uses your credentials, projects or volumes. While `tests/host.sh` runs (about a
+minute), its test container counts as a running project.
 
 ## Codex plugin for Claude Code
 
@@ -607,16 +711,80 @@ Also tested, for the roles and workflow:
   and the integration by the manager. It was a small documentation change of one
   commit, merged with a merge commit.
 
+- One small real task with a visual side (a web page), from the first message to the
+  accepted result, with a stand-in for the human and a local repository in place of
+  GitHub: requirements, mockups to choose from, a look at the first real screen, three
+  counted reviews (`changes_required` twice, then `pass`), the commit, the handover,
+  `receive` and acceptance. The commit held exactly the reviewed content. The manager
+  asked only for decisions the rules leave to the human, and did not repeat the
+  worker's full test runs. This environment was still being corrected at that time; the
+  third review and everything after it ran with an updated image.
+- Interruptions, in the same task:
+  - `stop` while a worker was at work, recreated containers, then `--continue`: the
+    manager compared records and repository and had only what was missing done.
+  - The network taken away for six minutes, and later a real change of the connection
+    followed by a short sleep of the computer: after the second one the hook woke the
+    manager by itself, once, and the worker went on. In the first case a message had
+    already been waiting, which cancelled the hook's wait, as it should.
+  - A sleep of several hours while a worker was at work: it went on afterwards.
+  - The real usage limit of Codex, several times: recorded as not reviewed each time. The manager
+    scheduled one retry after each reset, in auto mode, and both ran by themselves. A
+    schedule was still there after a recreated container and `--continue`.
+  - Esc while the manager worked: `run-state` became `interrupted`, a question about the
+    state did not resume the work, and the manager asked before it went on.
+- With stand-ins for the API and for Codex, without network: a usage limit of Claude and
+  its continuation after the reset, which is stopped while `run-state` is not `working`;
+  the same for a scheduled retry; and what `tests/run.sh` and `tests/host.sh` cover.
+
 **Not tested yet:**
 
 - Pull requests merged by squash or rebase.
 - With a real project on GitHub: results of `receive` other than `READY TO PUSH`,
   `--inspected`, and corrections you commit on an `ai/` branch and send back with
   `sync`. These were tested with local repositories only.
-- Larger tasks with the current models: several review rounds, parallel workers and
-  long sessions.
-- Reaching a real usage limit, and resuming after it (only simulated, for the
-  reviewer).
+- Larger tasks with the current models: parallel workers and long sessions.
+- Reaching a real usage limit of Claude, and going on after it (only simulated).
+- `--keep-awake` on battery, and anything about sleep on other systems than macOS.
+- Going on with a real project that was started with the previous version of this
+  environment. Results of reviews from that version are covered by `tests/review.sh` only.
+- The platforms marked "not tested" in the table above.
+
+## Known issues and remaining risks
+
+Known issues, all minor and left open on purpose. The first two were found by the
+independent review of this environment, the third in a trial:
+
+- **After some Codex errors, the reset time or the reason can be wrong or missing.** This
+  concerns unusual combinations: the usage limit is reported only in Codex's log; the same
+  failure is reported several times, the last time without the reset time; or a connection
+  error was reported before the limit. The reset time is then "unknown", or the limit is
+  taken for a connection error and the review is tried again too early, which uses up one
+  of its three attempts. The review counts as not done in every case, never as passed.
+  Seen with made-up input only. If it happens, tell the manager after the reset to retry
+  the pending review.
+- **`ai-dev-content-id` can renew the time of one file in `.git`**, the shared part of a
+  split index, as Git itself does whenever it reads one. No content changes. Clones that
+  this environment prepares have no split index unless someone turns it on.
+- **With `--keep-awake`, the terminal once did not return after
+  `./scripts/claude.sh stop`**, after the computer had slept for hours. The containers
+  were stopped, but the start script and its `caffeinate` went on, which keeps the
+  computer from sleeping when idle. The cause is not known. If the terminal does not
+  return, close it, and check with `pgrep -fl caffeinate` that no `caffeinate -i -w` is
+  left.
+
+Remaining risks, besides [What is not protected](#what-is-not-protected):
+
+- What the table in [Roles and workflow](#roles-and-workflow) lists as "instructions only"
+  is not enforced: what you are asked, the form of the reports, when to stop reviewing.
+  The records are written by the agents' own user. They prevent mix-ups, not forgery.
+- Later review rounds look at the changes and their effects, not at everything, and can
+  miss something outside them. A central or large change calls for a full review again.
+- Work that resumes by itself uses your subscription limits while you are away. The
+  number of attempts is limited; set `on-hold` or stop the environment to prevent it.
+- Status and recovery depend on what the pinned versions of Claude Code and Codex write:
+  session files, error words, hook events. An update can change that. Values then become
+  "unknown", or work does not resume by itself; a pass still needs a valid result.
+- Backups hold whatever the records quote. They are not encrypted.
 
 ## Troubleshooting
 
@@ -647,8 +815,15 @@ Also tested, for the roles and workflow:
 - **`receive` refuses the work**: see the table under
   [Hand work to GitHub](#hand-work-to-github). `SECRETS FOUND` and `SCAN FAILED` are
   never accepted.
-- **A review returns exit 3 or 4**: the change is not reviewed; see the review
-  skill. Exit 4 means the Codex usage limit; retry later.
+- **A review returns anything but exit 0**: the change is not reviewed; see the review
+  skill. Exit 4 means the Codex usage limit, 5 that there were too many rounds or failed
+  attempts, 6 that the project changed during the review, 75 that another review is
+  running. Of an error only its kind is recorded, not Codex's words. `sign-in`: sign in to
+  Codex again (see [Sign in](#4-sign-in-first-time-only)); `connection` or `service`: try again later.
+- **`status` cannot read the state**: the image is older than the script. Start once
+  with `--rebuild`.
+- **The manager does not follow new rules after an update**: start a new conversation
+  (without `--continue` or `--resume`); it goes on from the records.
 
 ## Licensing
 
