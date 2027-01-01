@@ -85,7 +85,7 @@ COPY config/claude/agents/ /etc/claude-code/.claude/agents/
 COPY config/claude/skills/ /etc/claude-code/.claude/skills/
 COPY --chmod=0755 config/claude/session-start /usr/local/libexec/ai-dev/session-start
 COPY config/codex/config.toml /etc/codex/config.toml
-COPY config/codex/review-schema.json /etc/codex/review-schema.json
+COPY config/codex/review-schema.json config/codex/review.jq /etc/codex/
 COPY config/git/gitconfig /etc/gitconfig
 COPY --chmod=0755 config/git/hooks/pre-commit /usr/local/share/ai-dev/git-hooks/pre-commit
 COPY config/gitleaks/gitleaks.toml /etc/gitleaks/gitleaks.toml
@@ -93,6 +93,7 @@ COPY --chmod=0440 config/sudoers/ai-dev /etc/sudoers.d/ai-dev
 COPY --chmod=0755 config/docker/docker /usr/local/bin/docker
 COPY --chmod=0755 config/codex/codex-review /usr/local/bin/codex-review
 COPY --chmod=0755 config/codex/ai-dev-review /usr/local/bin/ai-dev-review
+COPY --chmod=0755 config/git/ai-dev-content-id /usr/local/bin/ai-dev-content-id
 COPY --chmod=0755 scripts/verify.sh /usr/local/bin/ai-dev-verify
 RUN visudo -c -q
 

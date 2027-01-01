@@ -16,9 +16,14 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "severity", "location", "issue", "evidence", "recommendation"],
+        "required": ["id", "category", "severity", "location", "issue", "evidence", "recommendation"],
         "properties": {
           "id": { "type": "string", "description": "F1, F2, ... (keep ids of findings that remain from a previous review)" },
+          "category": {
+            "type": "string",
+            "enum": ["requirement", "bug", "security", "suggestion"],
+            "description": "requirement: an agreed requirement or acceptance criterion is not met; bug: it does not work correctly; security: a weakness under the stated threat model; suggestion: an improvement that goes beyond the agreed requirements (never critical or major)"
+          },
           "severity": { "type": "string", "enum": ["critical", "major", "minor", "nit"] },
           "location": { "type": "string", "description": "File and line, or document section" },
           "issue": { "type": "string" },

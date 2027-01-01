@@ -1,0 +1,153 @@
+#!/bin/bash
+# "ai-dev-content-id" for the developer user: prints an id of the project's current
+# content (tracked, modified and new files; ignored files are left out). The same id
+# means the same names, bytes and executable bits, so it ties a test run, a review and
+# a commit together.
+#
+#   ai-dev-content-id           print the id
+#   ai-dev-content-id --clean   delete the stored contents (after the commit)
+#
+# It is the id of a Git tree of the files as they are on disk. After a commit of
+# everything it equals "git rev-parse HEAD^{tree}", unless Git converts files when it
+# stores them (line endings, filters such as LFS): then the two differ in those files.
+#
+# The project's Git settings are the project's: no filter, hook or monitor they name is
+# run. The contents are stored apart from the repository's own objects, in
+# .git/ai-dev/objects: the index, the branches and .git/objects do not change (of a split
+# index, Git may renew the time of the shared part, as whenever it reads one), and nothing
+# of it gets into a commit or a bundle. Two ids can be compared, by the Reviewer too, who
+# can only read them, with
+#   GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/ai-dev/objects git diff <id> <id>
+# If anything in the project is closed to other users (by the mode of a file or of a
+# directory above it), nothing is stored at all, contents or names: there is an id, but
+# nothing to compare.
+set -euo pipefail
+die() { echo "ai-dev-content-id: $*" >&2; exit 1; }
+
+# Always the mounted project, wherever this is called from and whatever GIT_* says.
+set -- "${1:-}" /workspaces/*
+[ $# -eq 2 ] && [ -d "$2" ] || die "expected exactly one project under /workspaces"
+option=$1 project=$(cd "$2" && pwd -P)
+cd "$project"
+unset "${!GIT_@}"
+# Nothing on the way to the store may be a link that leads elsewhere.
+for d in .git .git/objects; do [ -d "$d" ] && [ ! -L "$d" ] || die "not an ordinary clone: $project"; done
+for d in .git/ai-dev .git/ai-dev/objects; do
+    [ ! -L "$d" ] && { [ ! -e "$d" ] || [ -d "$d" ]; } || die "$project/$d is not a directory"
+done
+store=$project/.git/ai-dev/objects
+
+case "$option" in
+    '') ;;
+    --clean) rm -rf -- "${store:?}"; exit 0 ;;
+    *) echo "usage: ai-dev-content-id [--clean]" >&2; exit 2 ;;
+esac
+
+export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
+    GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \
+    GIT_CONFIG_KEY_2=core.splitIndex GIT_CONFIG_VALUE_2=false   # it would put files into .git
+mkdir -p "$store"
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+# Git only warns about a directory that it cannot read. Then nobody knows the content.
+git ls-files -z --cached --others --exclude-standard 2>"$work/warnings" | LC_ALL=C sort -zu >"$work/names"
+[ ! -s "$work/warnings" ] || die "Git cannot list every file: $(head -n 3 "$work/warnings")"
+git ls-files -z --stage | sed -zn 's/^160000 [^\t]*\t//p' >"$work/submodules"
+# The repository's own objects are not even looked at: Git would renew their times.
+export GIT_INDEX_FILE=$work/index GIT_OBJECT_DIRECTORY=$store
+: >"$work/entries"
+
+# Files are opened first, and then only what is open is looked at, so what is read is what
+# was checked: a file inside the project, whatever happens to its directories meanwhile.
+# This also keeps unusual names out of the lists that Git reads line by line.
+# (On shared folders of Docker Desktop an open file can lose its name for a moment when the
+# host has just changed something there: hence the attempts.)
+fds=() names=()
+opened() {  # opened <file>
+    local fd; exec {fd}<"$1" || die "cannot read $1"
+    fds+=("$fd")
+}
+close_all() { local fd; for fd in "${fds[@]}"; do exec {fd}<&-; done; fds=(); }
+as_named() {  # sets open, modes and wrong (the first file that is not what its name says)
+    local i where
+    open=("${fds[@]/#//proc/$$/fd/}") wrong=
+    readlink -z -- "${open[@]}" >"$work/where" || die "could not read every file"
+    mapfile -t -d '' where <"$work/where"
+    mapfile -t modes < <(stat -L -c '%F %a' -- "${open[@]}")
+    for i in "${!names[@]}"; do
+        [ "${where[$i]:-}" = "$project/${names[$i]}" ] && [[ "${modes[$i]:-}" =~ ^regular\ (empty\ )?file\ [0-7]+$ ]] \
+            || { wrong=${names[$i]}; return 1; }
+    done
+}
+flush() {
+    [ ${#names[@]} -gt 0 ] || return 0
+    local open modes wrong ids i f try=1
+    until as_named; do
+        [ "$try" -lt 5 ] || die "changed while it was read: $wrong"
+        try=$((try + 1)); sleep 0.2; close_all
+        for f in "${names[@]}"; do opened "$f"; done
+    done
+    for i in "${!names[@]}"; do
+        [ "$closed" ] || (( 0${modes[$i]##* } & 4 )) || die "changed while it was read: ${names[$i]}"
+    done
+    mapfile -t ids < <(printf '%s\n' "${open[@]}" | git hash-object -w --no-filters --stdin-paths)
+    [ ${#ids[@]} -eq ${#names[@]} ] || die "could not read every file"
+    for i in "${!names[@]}"; do
+        # From the mode itself: on Docker Desktop's shared folders "test -x" is always true.
+        if (( 0${modes[$i]##* } & 0100 )); then printf '100755'; else printf '100644'; fi
+        printf ' %s\t%s\0' "${ids[$i]}" "${names[$i]}"
+    done >>"$work/entries"
+    close_all; names=()
+}
+declare -A submodule=() linked=() seen=()
+while IFS= read -r -d '' f; do submodule[$f]=1; done <"$work/submodules"
+# Whether a directory on the way to $1 is a link. Then Git means a file that is gone.
+through_link() {
+    local d=$1
+    while [[ "$d" == */* ]]; do
+        d=${d%/*}
+        if [ -z "${linked[$d]:-}" ]; then if [ -L "$d" ]; then linked[$d]=yes; else linked[$d]=no; fi; fi
+        [ "${linked[$d]}" = no ] || return 0
+    done
+    return 1
+}
+# The first thing that is closed to others, if any. Then the objects go to a directory that
+# is deleted at the end. ("./" because stat takes "-" for its standard input.)
+closed=$({
+    printf '%s\0' .
+    while IFS= read -r -d '' f; do
+        ! through_link "$f" || continue
+        while [[ "$f" == */* ]]; do f=${f%/*}; [ -n "${seen[$f]:-}" ] || { seen[$f]=1; printf '%s\0' "$f"; }; done
+    done <"$work/names" | LC_ALL=C sort -zu
+    cat "$work/names"
+} | sed -z 's|^|./|' | { xargs -0 stat --printf '%a %F %n\n' -- 2>/dev/null || :; } \
+    | awk '$1 ~ /^[0-7]+$/ && !n && (($2 == "directory" && $1 !~ /[57]$/) || ($2 == "regular" && $1 !~ /[4-7]$/)) { n = 1; sub(/^[0-7]+ /, ""); sub(/ \.\//, " "); print }')
+if [ -n "$closed" ]; then
+    echo "ai-dev-content-id: closed to other users, so nothing is stored to compare with: $closed" >&2
+    export GIT_OBJECT_DIRECTORY=$work/objects; mkdir "$work/objects"
+fi
+while IFS= read -r -d '' f; do
+    if through_link "$f"; then
+        continue
+    elif [ -L "$f" ]; then
+        id=$(readlink -n -- "$f" | git hash-object -w --no-filters --stdin)
+        printf '120000 %s\t%s\0' "$id" "$f" >>"$work/entries"
+    elif [ -d "$f" ]; then
+        # Git lists a repository as "name/", or not at all where a file was. Anything else
+        # is a file that has become a directory; what is in there is listed by itself.
+        case "$f" in */) false ;; *) [ ! -e "$f/.git" ] ;; esac \
+            || die "a repository inside the project cannot be identified: $f"
+        [ -z "${submodule[$f]:-}" ] || die "a submodule cannot be identified: $f"
+    elif [ -f "$f" ]; then
+        opened "$f"; names+=("$f")
+        [ ${#fds[@]} -lt 200 ] || flush
+    else    # tracked but deleted: not part of the content, if it is really not there
+        case "$(LC_ALL=C stat -- "./$f" 2>&1 >/dev/null)" in
+            *': No such file or directory'|*': Not a directory') ;;
+            *) die "cannot be read, or neither a file nor a link: $f" ;;
+        esac
+    fi
+done <"$work/names"
+flush
+git update-index -z --index-info <"$work/entries"
+git write-tree

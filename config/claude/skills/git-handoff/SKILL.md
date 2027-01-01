@@ -22,7 +22,13 @@ the human's shell.
 Do this whenever a reviewed deliverable is committed, without waiting to be asked.
 
 1. Only reviewed, committed work on a work branch goes out (never `main`): the
-   last review passed for exactly this content and `git status` is clean.
+   last review passed for exactly this content (`ai-dev-review --state <base>` says
+   `passed`) and `git status` is clean. After the
+   commit, `git rev-parse HEAD^{tree}` must equal the `content` in the
+   `<base>.run.json` of the passing review (what the Reviewer saw on disk); if it does not, look at what differs
+   (`GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/ai-dev/objects git diff <content> HEAD`) before
+   you hand anything over: only line endings or filters that Git applies may differ. Then delete the stored contents of the reviews:
+   `ai-dev-content-id --clean`.
 2. Create the bundle. It always has this file name and holds the whole branch
    (the human's checks need its full history):
 

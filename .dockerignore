@@ -7,11 +7,13 @@
 !config/claude/skills/
 !config/claude/session-start
 !config/codex/review-schema.json
+!config/codex/review.jq
 !config/codex/ai-dev-review
 !config/git/hooks/pre-commit
 !config/gitleaks/gitleaks.toml
 !config/codex/config.toml
 !config/git/gitconfig
+!config/git/ai-dev-content-id
 !config/sudoers/ai-dev
 !config/docker/docker
 !config/codex/codex-review

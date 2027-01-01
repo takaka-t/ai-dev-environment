@@ -157,8 +157,10 @@ unprotected=0
 for f in /etc/claude-code/managed-settings.json /etc/claude-code/CLAUDE.md \
     /etc/claude-code/.claude/output-styles/manager.md /etc/claude-code/.claude/agents/worker.md \
     /etc/claude-code/.claude/skills/review/SKILL.md /etc/claude-code/.claude/skills/git-handoff/SKILL.md \
-    /usr/local/libexec/ai-dev/session-start /etc/codex/config.toml /etc/codex/review-schema.json \
+    /usr/local/libexec/ai-dev/session-start \
+    /etc/codex/config.toml /etc/codex/review-schema.json /etc/codex/review.jq \
     /etc/gitleaks/gitleaks.toml /usr/local/bin/codex-review /usr/local/bin/ai-dev-review \
+    /usr/local/bin/ai-dev-content-id \
     /usr/local/share/ai-dev/git-hooks/pre-commit; do
     if [ ! -f "$f" ]; then
         fail "missing: $f"; unprotected=1
@@ -199,8 +201,10 @@ else
 fi
 review=/usr/local/bin/codex-review
 active=$(grep -vE '^[[:space:]]*#' "$review")
-if grep -q -- '--sandbox read-only' <<<"$active" && grep -q -- '-m gpt-6.3-astra' <<<"$active" \
-    && grep -q "model_reasoning_effort=\"high\"" <<<"$active" && grep -q -- '--output-schema' <<<"$active" \
+if grep -q -- '--sandbox read-only' <<<"$active" && grep -qx 'MODEL=gpt-6.3-astra' <<<"$active" \
+    && grep -qx 'EFFORT=high' <<<"$active" && [ "$(grep -cE '(MODEL|EFFORT)=' <<<"$active")" -eq 2 ] \
+    && grep -qF -- '-m "$MODEL"' <<<"$active" && grep -qF 'model_reasoning_effort=\"$EFFORT\"' <<<"$active" \
+    && grep -q -- '--output-schema' <<<"$active" \
     && grep -qx 'forced_login_method = "chatgpt"' /etc/codex/config.toml; then
     pass 'reviewer: gpt-6.3-astra, effort high, read-only sandbox, ChatGPT login only (static check)'
 else

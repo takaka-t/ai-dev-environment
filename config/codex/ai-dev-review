@@ -1,9 +1,205 @@
-#!/bin/sh
+#!/bin/bash
 # "ai-dev-review" for the developer user: one read-only Codex review, run as the
-# reviewer user. The request is read from stdin. See codex-review for the result
-# and exit status.
-if [ $# -ne 0 ]; then
-    echo "usage: ai-dev-review < request.md > result.json" >&2
+# reviewer user (see codex-review).
+#
+#   ai-dev-review [--request-only] [--human-approved] <base>
+#   ai-dev-review --state <base>
+#   ai-dev-review --result <base>
+#   ai-dev-review --list
+#   ai-dev-review --busy
+#
+# <base> is $AI_DEV_STATE_DIR/reviews/<YYYYMMDD-HHMMSS>-<target>-r<round>. Reads
+# <base>.request.md and writes:
+#   <base>.err        progress and errors, while the review runs
+#   <base>.run.json   the record, the only thing that counts: written once at the start
+#                     ("running") and once at the end, in one step, with the exit status,
+#                     the result, the hash of the request, the content reviewed, and what
+#                     Codex recorded about the model, tokens and limits (null: unknown)
+# Reviews from before there were records have <base>.json (the result) and <base>.exit.
+#
+# What is reviewed is always the project as it is on disk, uncommitted and new files
+# included; the Reviewer is told so, and its content id is recorded.
+# --request-only: everything under review is in the request itself (for example
+# requirements), so changes to the project meanwhile do not matter.
+#
+# <round> is the number of finished reviews of this target plus one. At most ten rounds
+# per target. At most three attempts per round (those that failed or were cut off count),
+# unless --human-approved says that the human allowed another one.
+#
+# Exit status: 0 a valid result; 2 wrong use; 3 the review failed; 4 the usage limit
+# was reached; 5 no more rounds, or no more attempts without the human; 6 the project or
+# the request changed during the review; 75 another review is running. Anything but 0 means "not reviewed".
+#
+# --state prints one word, for everything that shows, counts or resumes reviews: running,
+# passed, changes_required, blocked, failed, cut-off or not-run. review.jq decides. A result
+# counts only for the request it was made for: if that was changed, the state is failed. One
+# from before there were records is history (old-passed and so on) and does not count.
+# --result prints the result, only if it counts; otherwise exit status 1.
+# --list prints every <base> there is, oldest first, also those that lost their request.
+# --busy: exit status 0 while Codex reviews, with or without the caller that started it.
+set -uo pipefail
+shopt -s extglob
+MAX_ROUNDS=10
+MAX_ATTEMPTS=3
+
+say() { echo "ai-dev-review: $*" >&2; }
+usage() { say "usage: ai-dev-review [--request-only] [--human-approved] <base>   (reads <base>.request.md)"; exit 2; }
+
+# Also a Codex whose wrapper was killed: its arguments name the schema.
+busy() { pgrep -u reviewer -f 'codex-review|/etc/codex/review-schema\.json' >/dev/null; }
+hash_of() { sha256sum 2>/dev/null <"$1" | cut -c 1-64; }
+# The process that wrote the record is still this script at work on this base.
+alive() {
+    local pid
+    pid=$(jq -r '.pid // empty' "$1.run.json" 2>/dev/null)
+    [[ "$pid" =~ ^[0-9]+$ ]] && tr '\0' '\n' 2>/dev/null <"/proc/$pid/cmdline" | grep -xF -- "$1" >/dev/null
+}
+judge_record() {  # judge_record <record> <request>
+    jq -cs -L /etc/codex --arg request "$(hash_of "$2")" 'include "review"; record($request)' "$1" 2>/dev/null
+}
+judge() {  # {state, review} as decided by review.jq; "open" if the attempt did not end
+    if [ -e "$1.run.json" ]; then
+        judge_record "$1.run.json" "$1.request.md"
+    elif [ -e "$1.exit" ]; then
+        jq -cs -L /etc/codex --arg exit "$(cat "$1.exit")" 'include "review"; old($exit)' "$1.json" 2>/dev/null || echo '{"state": "failed"}'
+    elif [ -e "$1.err" ]; then
+        echo '{"state": "open"}'
+    else
+        echo '{"state": "not-run"}'
+    fi || echo '{"state": "open"}'
+}
+state() {
+    local s; s=$(judge "$1" | jq -r .state)
+    if [ "$s" = open ]; then
+        if alive "$1"; then echo running; return; fi
+        s=$(judge "$1" | jq -r .state)          # it may have ended just now
+    fi
+    [ "$s" != open ] || s=cut-off
+    echo "$s"
+}
+# A round that was finished stays used up, also if its result does not count any more.
+used_up() {
+    if [ -e "$1.run.json" ]; then jq -e '.state == "ended" and .exit == 0' "$1.run.json" >/dev/null 2>&1
+    else [ "$(cat "$1.exit" 2>/dev/null)" = 0 ]; fi
+}
+
+if [ "$*" = --busy ]; then busy; exit; fi
+if [ "$*" = --list ]; then
+    for f in "${AI_DEV_STATE_DIR:?}"/reviews/*.{request.md,run.json,exit}; do
+        [ ! -e "$f" ] || printf '%s\n' "${f%.@(request.md|run.json|exit)}"
+    done | LC_ALL=C sort -u
+    exit 0
+fi
+request_only=false approved=false query=
+while [ $# -gt 1 ]; do
+    case "$1" in
+        --request-only) request_only=true ;;
+        --human-approved) approved=true ;;
+        --state|--result) query=$1 ;;
+        *) usage ;;
+    esac
+    shift
+done
+[ $# -eq 1 ] || usage
+base=$1
+dir=${AI_DEV_STATE_DIR:?}/reviews
+case "$query" in
+    --state) state "$base"; exit 0 ;;
+    --result)
+        judge "$base" | jq -e '.review // empty' && exit 0
+        say "NOT REVIEWED - no result that counts: $(state "$base")"; exit 1 ;;
+esac
+
+name=${base#"$dir"/}
+[[ "$base" = "$dir/$name" && "$name" =~ ^[0-9]{8}-[0-9]{6}-([A-Za-z0-9._-]+)-r([1-9][0-9]?)$ ]] || {
+    say "<base> must be $dir/<YYYYMMDD-HHMMSS>-<target>-r<round>, of letters, digits, '.', '_' and '-'"; usage; }
+target=${BASH_REMATCH[1]} round=${BASH_REMATCH[2]}
+[ -f "$base.request.md" ] && [ -s "$base.request.md" ] || { say "no request: $base.request.md"; exit 2; }
+for f in "$base.err" "$base.json" "$base.run.json" "$base.exit"; do
+    [ ! -e "$f" ] || { say "already used, choose a new name for every attempt: $f"; exit 2; }
+done
+
+# One review at a time. The lock ends with this process, however it ends; the second
+# check covers a Codex that outlived its caller.
+exec 9>"$dir/.lock" || exit 3
+flock -n 9 || { say "another review is running"; exit 75; }
+if busy; then say "another review is still running"; exit 75; fi
+
+# Under the lock, so an attempt that has just ended is counted.
+finished=0 attempts=0
+for f in "$dir"/[0-9]*-"$target"-r*.run.json "$dir"/[0-9]*-"$target"-r*.exit; do
+    [ -e "$f" ] || continue
+    case "$f" in *.exit) f=${f%.exit}; [ ! -e "$f.run.json" ] || continue ;; esac
+    f=${f%.run.json}; f=${f##*/}
+    # The glob also matches other targets that end in the same words.
+    [[ "${f:16}" =~ ^(.+)-r([0-9]+)$ && "${BASH_REMATCH[1]}" = "$target" ]] || continue
+    r=${BASH_REMATCH[2]}
+    if used_up "$dir/$f"; then finished=$((finished + 1)); continue; fi
+    case "$(state "$dir/$f")" in
+        failed|cut-off) [ "$r" != "$round" ] || attempts=$((attempts + 1)) ;;
+    esac
+done
+if [ "$round" -ne $((finished + 1)) ]; then
+    say "$target has $finished finished review(s), so this must be round $((finished + 1))"
     exit 2
 fi
-exec sudo -n -u reviewer /usr/local/bin/codex-review
+if [ "$round" -gt "$MAX_ROUNDS" ]; then say "NOT REVIEWED - $target had $MAX_ROUNDS rounds, the most there are"; exit 5; fi
+if ! $approved && [ "$attempts" -ge "$MAX_ATTEMPTS" ]; then
+    say "NOT REVIEWED - round $round of $target was tried $attempts times without a result; ask the human"
+    exit 5
+fi
+
+started=$(date -u +%FT%TZ)
+content= request= out= in=
+trap 'rm -f -- "$out" "$in"' EXIT
+# draft <state> <exit status or null>: the record, written beside the one that counts. What
+# Codex recorded never decides anything: without it the values are null.
+draft() {
+    local output=/dev/null
+    [ -z "$out" ] || ! jq -e 'type == "object"' "$out" >/dev/null 2>&1 || output=$out
+    jq -n --arg state "$1" --argjson exit "$2" --slurpfile o "$output" \
+        --argjson pid "$$" --arg started "$started" --arg now "$(date -u +%FT%TZ)" --argjson only "$request_only" \
+        --arg content "$content" --arg request "$request" 'def known: if . == "" then null else . end;
+        ($o[0].run // {}) + {state: $state, pid: $pid, started: $started, ended: (if $state == "ended" then $now else null end),
+         exit: $exit, request_only: $only, request: ($request | known), content: ($content | known),
+         review: (if $exit == 0 then $o[0].review else null end)}' >"$base.run.json.new"
+}
+publish() { mv "$base.run.json.new" "$base.run.json"; }
+# Every attempt that was recorded as running ends here: finish <exit status> [<reason>].
+# A result is judged before it is published; without a record the attempt was cut off.
+finish() {
+    local status=$1 reason=${2:-}
+    if [ "$status" -eq 0 ] && ! { draft ended 0 && judge_record "$base.run.json.new" "$base.request.md" | jq -e .review >/dev/null; }; then
+        status=3 reason="the result does not count (did the request change at the last moment?)"
+    fi
+    { [ "$status" -eq 0 ] || draft ended "$status"; } && publish || { status=3 reason="cannot write $base.run.json"; }
+    [ -z "$reason" ] || echo "ai-dev-review: NOT REVIEWED - $reason" >>"$base.err"
+    [ "$status" -eq 0 ] || tail -n 6 "$base.err" >&2
+    exit "$status"
+}
+{ draft running null && publish; } || { say "NOT REVIEWED - cannot write $base.run.json"; exit 3; }
+
+if ! $request_only; then
+    content=$(ai-dev-content-id 2>"$base.err") || finish 3 "cannot identify the project's content"
+    { draft running null && publish; } || finish 3 "cannot write $base.run.json"
+fi
+# The whole request, prepared before anything runs.
+out=$(mktemp) && in=$(mktemp) || finish 3 "cannot create a temporary file"
+cat "$base.request.md" >"$in" 2>/dev/null || finish 3 "cannot read $base.request.md"
+request=$(hash_of "$in"); [ ${#request} -eq 64 ] || finish 3 "cannot identify the request"
+if $request_only; then
+    printf '\n\n(From the environment: what is under review is the text of this request.)\n'
+else
+    printf '\n\n(From the environment: what is under review is the project as it is on disk now, uncommitted and new files included, HEAD %s. If the request names something else, such as a commit without the uncommitted changes, set the verdict to "blocked".)\n' \
+        "$(unset "${!GIT_@}"; git -C /workspaces/* rev-parse --short HEAD 2>/dev/null || echo unknown)"   # one project, as ai-dev-content-id has checked
+fi >>"$in" || finish 3 "cannot write a temporary file"
+status=0
+sudo -n -u reviewer /usr/local/bin/codex-review <"$in" >"$out" 2>"$base.err" 9>&- || status=$?
+case "$status" in 0) ;; 4) finish 4 ;; *) finish 3 ;; esac
+
+if ! $request_only; then
+    now=$(ai-dev-content-id 2>>"$base.err") || finish 6 "cannot identify the project's content after the review"
+    [ "$now" = "$content" ] || finish 6 "the project changed during the review"
+fi
+[ "$(hash_of "$base.request.md")" = "$request" ] || finish 6 "the request changed during the review"
+finish 0
