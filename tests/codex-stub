@@ -1,0 +1,58 @@
+#!/bin/bash
+# Stand-in for "codex exec" (see review.sh). /tmp/codex-mode selects what it does.
+mode=$(cat /tmp/codex-mode)
+out=; json=0
+printf '%s\n' "$@" >/tmp/codex-args
+while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; --json) json=1 ;; esac; shift; done
+cat >/tmp/codex-request
+id=01234567-89ab-cdef-0123-456789abcdef
+session=$HOME/.codex/sessions/2026/01/02/rollout-2026-01-02T03-04-05-$id.jsonl
+event() { [ "$json" = 0 ] || printf '%s\n' "$1"; }
+count() { printf '{"timestamp":"2026-01-02T03:04:0%sZ","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%s,"cached_input_tokens":80,"output_tokens":7}},"rate_limits":{"primary":{"used_percent":%s,"window_minutes":300,"resets_at":1798483524},"secondary":{"used_percent":3.0,"window_minutes":10080,"resets_at":1799023842},"credits":{"has_credits":false}}}}\n' "$1" "$2" "$3"; }
+event "{\"type\":\"thread.started\",\"thread_id\":\"$id\"}"
+if [ "$mode" = nostats ]; then
+    rm -f "$session"
+else
+    mkdir -p "$(dirname "$session")"
+    { echo '{"type":"turn_context","payload":{"model":"model-that-ran","effort":"high"}}'; count 6 50 10.0; } >"$session"
+fi
+event 'not json'
+event '{"type":"item.completed","item":{"type":"command_execution","command":"SECRET-COMMAND"}}'
+event '{"type":"item.completed","item":{"type":"agent_message","text":"mentions: usage limit"}}'
+review='{"verdict":"changes_required","summary":"usage limit","scope_reviewed":"x","limitations":"","findings":[{"id":"F1","category":"bug","severity":"major","location":"a","issue":"b","evidence":"c","recommendation":"d"},{"id":"F2","category":"suggestion","severity":"minor","location":"a","issue":"b","evidence":"c","recommendation":"d"}],"previous_findings":[]}'
+case "$mode" in
+    one) printf '%s' "$review" >"$out" ;;
+    good) count 7 100 14.0 >>"$session"; printf '%s' "$review" >"$out" ;;
+    nostats) printf '%s' "$review" >"$out" ;;
+    badsession) printf 'garbage\n{"type":"event_msg","payload":[]}\n{"payload":"x"}\n' >"$session"; printf '%s' "$review" >"$out" ;;
+    slow) sleep 4; printf '%s' "$review" >"$out" ;;
+    hang) sleep 6 ;;
+    invalid) printf '{"verdict":"pass"}' >"$out" ;;
+    empty) ;;
+    crash) printf '%s' "$review" >"$out"; echo 'ERROR: something broke' >&2; exit 1 ;;
+    limit) event '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}'; count 8 100 100.0 >>"$session"; exit 1 ;;
+    limit-mixed) rm -f "$session"; event '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}'; echo 'ERROR: stream closed' >&2; exit 1 ;;
+    limit-late) rm -f "$session"; event "{\"type\":\"error\",\"message\":\"PRIVATE-TEXT $(printf 'x%.0s' {1..300}) usage limit PRIVATE-TEXT\"}"; exit 1 ;;
+    limit-says) rm -f "$session"; event "{\"type\":\"error\",\"message\":\"You have hit your usage limit.$(cat /tmp/codex-says)\"}"; exit 1 ;;
+    limit-twice) rm -f "$session"; event '{"type":"error","message":"You have hit your usage limit. Try again in 2 hours."}'; event '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}'; exit 1 ;;
+    limit-over) echo '{"type":"event_msg","payload":{"type":"error","codex_error_info":"usage_limit_exceeded"}}' >>"$session"; echo 'ERROR: usage limit' >&2
+        event '{"type":"error","message":"usage limit"}'; event '{"type":"item.completed","item":{"type":"reasoning"}}'; event '{"type":"turn.failed","error":{"message":"network is unreachable"}}'; exit 1 ;;
+    limit-recovered) echo '{"type":"event_msg","payload":{"type":"error","codex_error_info":"usage_limit_exceeded"}}' >>"$session"; echo '{"type":"response_item","payload":{"type":"message"}}' >>"$session"
+        echo 'ERROR: Rate limit. Try again in 2 hours.' >&2; event '{"type":"error","message":"Rate limit. Try again in 2 hours."}'; event '{"type":"item.completed","item":{"type":"reasoning"}}'; exit 1 ;;
+    limit-ended) echo '{"type":"response_item","payload":{"type":"message"}}' >>"$session"
+        echo '{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"x","codex_error_info":"usage_limit_exceeded"}}}' >>"$session"; exit 1 ;;
+    limit-gone) echo '{"type":"event_msg","payload":{"type":"error","codex_error_info":"usage_limit_exceeded"}}' >>"$session"; echo '{"type":"response_item","payload":{"type":"message"}}' >>"$session"
+        echo 'ERROR: Rate limit. Try again in 2 hours.' >&2; exit 1 ;;
+    limit-only) echo '{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"PRIVATE-TEXT Try again in 2 hours.","codex_error_info":"usage_limit_exceeded"}}}' >>"$session"
+        echo 'ERROR: stream closed' >&2; exit 1 ;;
+    limit-other) echo '{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"x","codex_error_info":"usage_limit_exceeded"}}}' >>"$session"
+        event '{"type":"error","message":"something"}'; exit 1 ;;
+    limit-before) rm -f "$session"; echo 'ERROR: Rate limit. Try again in 2 hours.' >&2; event '{"type":"error","message":"Rate limit. Try again in 2 hours."}'; event '{"type":"item.completed","item":{"type":"reasoning"}}'; event '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}'; exit 1 ;;
+    orphan) printf '%s' "$review" >"$out"; kill -9 "$PPID"; sleep 4 ;;
+    error-event) event '{"type":"error","message":"PRIVATE-TEXT: unexpected status 401 Unauthorized PRIVATE-TEXT"}'; exit 1 ;;
+    error-stderr) rm -f "$session"; echo 'PRIVATE-TEXT' >&2; echo 'ERROR: PRIVATE-TEXT: network is unreachable' >&2; exit 1 ;;
+    contradiction) printf '%s' "${review/changes_required/pass}" >"$out" ;;
+    limit-session) echo '{"type":"event_msg","payload":{"type":"error","codex_error_info":"usage_limit_exceeded"}}' >>"$session"; exit 1 ;;
+    limit-stderr) echo 'ERROR: You have hit your usage limit' >&2; exit 1 ;;
+esac
+exit 0
