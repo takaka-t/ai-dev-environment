@@ -8,6 +8,7 @@
   "enforceAvailableModels": true,
   "fallbackModel": [],
   "outputStyle": "Manager",
+  "autoContinueAtUsageLimit": true,
 
   "env": {
     "DISABLE_UPDATES": "1",
@@ -43,13 +44,47 @@
   "strictKnownMarketplaces": [],
   "disableSideloadFlags": true,
 
+  "statusLine": {
+    "type": "command",
+    "command": "/usr/local/libexec/ai-dev/statusline",
+    "refreshInterval": 15
+  },
+
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "/usr/local/libexec/ai-dev/session-start" }
+          { "type": "command", "command": "/usr/local/libexec/ai-dev/session-start" },
+          { "type": "command", "command": "/usr/local/libexec/ai-dev/activity" }
         ]
       }
+    ],
+    "StopFailure": [
+      { "hooks": [{ "type": "command", "command": "/usr/local/libexec/ai-dev/activity" }] },
+      {
+        "matcher": "server_error",
+        "hooks": [
+          { "type": "command", "command": "/usr/local/libexec/ai-dev/activity resume", "asyncRewake": true, "timeout": 46800 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "/usr/local/libexec/ai-dev/activity" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "/usr/local/libexec/ai-dev/activity" }] }
+    ],
+    "Interrupt": [
+      { "hooks": [{ "type": "command", "command": "/usr/local/libexec/ai-dev/activity" }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "/usr/local/libexec/ai-dev/activity" }] }
+    ],
+    "SubagentStart": [
+      { "hooks": [{ "type": "command", "command": "/usr/local/libexec/ai-dev/activity" }] }
+    ],
+    "SubagentStop": [
+      { "hooks": [{ "type": "command", "command": "/usr/local/libexec/ai-dev/activity" }] }
     ]
   }
 }

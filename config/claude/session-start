@@ -1,10 +1,25 @@
 #!/bin/sh
 # SessionStart hook (managed). Its output is added to the session's context, so a
-# new or resumed session starts from the project's records.
+# new or resumed session starts from the project's records and from facts that the
+# records may not hold yet. Hook output is capped at 10,000 characters.
+# Not for a Worker, whose compacted conversation is a session start too: it has its brief.
+[ -t 0 ] || [ -z "$(jq -r '.agent_id // empty' 2>/dev/null)" ] || exit 0
 dir=${AI_DEV_STATE_DIR:-/home/node/.ai-dev-state}
 progress="$dir/progress.md"
 
 echo "Project records: $dir (requirements.md, decisions.md, progress.md, reviews/)."
+state=$(head -c 64 "$dir/run-state" 2>/dev/null)
+case "$state" in
+    working) echo "run-state: working" ;;
+    awaiting-approval|awaiting-acceptance|on-hold|stopped|interrupted)
+        echo "run-state: $state. Do not go on with the work before the human says so." ;;
+    *) echo "run-state: unknown. Do not go on with the work before the human says so." ;;
+esac
+
+# Git, as it is now.
+if head=$(git rev-parse --short HEAD 2>/dev/null); then
+    echo "Repository: branch $(git rev-parse --abbrev-ref HEAD), HEAD $head. Look at git status yourself."
+fi
 # Commits the human sent (scripts/claude.sh) that HEAD does not contain.
 news=$(git for-each-ref --format='%(refname)' refs/remotes/upstream 2>/dev/null |
     while read -r ref; do
@@ -12,12 +27,21 @@ news=$(git for-each-ref --format='%(refname)' refs/remotes/upstream 2>/dev/null 
         case $s in (0) ;; (1) echo "- ${ref#refs/remotes/}" ;; (*) echo "- ${ref#refs/remotes/} (cannot be compared)" ;; esac
     done | awk 'NR <= 10 { print } END { if (NR > 10) print "- and " NR - 10 " more" }')
 [ -z "$news" ] || printf 'Not in HEAD, from the human (see the git-handoff skill, "Incoming"):\n%s\n' "$news"
+
+# Reviews that were requested but did not end.
+ai-dev-review --list | while read -r base; do
+    state=$(ai-dev-review --state "$base")
+    case "$state" in running|cut-off|not-run) echo "- $(basename "$base"): $state" ;; esac
+done | tail -n 5 | { read -r first && { echo "Reviews without a result (running: wait for it, start no other; not-run, cut-off: not reviewed):"; echo "$first"; cat; }; }
+last=$(find "$dir/reviews" -name '*.run.json' 2>/dev/null | sort | tail -n 1)
+[ -z "$last" ] || jq -r '.usage_limit | objects | "The last review hit the usage limit of Codex. Reset: "
+    + (if .resets_at then .resets_at | todate else "unknown" end)' "$last" 2>/dev/null
+
 if [ -s "$progress" ]; then
     echo "Current progress.md (read the other records before continuing):"
     echo
-    # Hook output is capped at 10,000 characters.
-    head -c 8000 "$progress"
-    [ "$(wc -c < "$progress")" -le 8000 ] || printf '\n[... truncated; read the whole file]\n'
+    jq -Rrs 'if length > 7000 then .[0:7000] + "\n[... truncated; read the whole file]" else . end' "$progress"
 else
     echo "There is no progress.md yet: this project has no recorded work."
 fi
+exit 0

@@ -157,10 +157,10 @@ unprotected=0
 for f in /etc/claude-code/managed-settings.json /etc/claude-code/CLAUDE.md \
     /etc/claude-code/.claude/output-styles/manager.md /etc/claude-code/.claude/agents/worker.md \
     /etc/claude-code/.claude/skills/review/SKILL.md /etc/claude-code/.claude/skills/git-handoff/SKILL.md \
-    /usr/local/libexec/ai-dev/session-start \
-    /etc/codex/config.toml /etc/codex/review-schema.json /etc/codex/review.jq \
+    /usr/local/libexec/ai-dev/session-start /usr/local/libexec/ai-dev/activity /usr/local/libexec/ai-dev/statusline \
+    /usr/local/libexec/ai-dev/printable /etc/codex/config.toml /etc/codex/review-schema.json /etc/codex/review.jq \
     /etc/gitleaks/gitleaks.toml /usr/local/bin/codex-review /usr/local/bin/ai-dev-review \
-    /usr/local/bin/ai-dev-content-id \
+    /usr/local/bin/ai-dev-content-id /usr/local/bin/ai-dev-status \
     /usr/local/share/ai-dev/git-hooks/pre-commit; do
     if [ ! -f "$f" ]; then
         fail "missing: $f"; unprotected=1
@@ -181,7 +181,12 @@ if jq -e '
     and .allowManagedPermissionRulesOnly == true and .allowManagedHooksOnly == true
     and .disableSideloadFlags == true and .strictPluginOnlyCustomization == ["agents", "hooks", "mcp"]
     and .strictKnownMarketplaces == []
+    and .autoContinueAtUsageLimit == true
+    and .statusLine.command == "/usr/local/libexec/ai-dev/statusline"
     and .hooks.SessionStart[0].hooks[0].command == "/usr/local/libexec/ai-dev/session-start"
+    and ([.hooks[][].hooks[].command] | unique
+         | . == ["/usr/local/libexec/ai-dev/activity", "/usr/local/libexec/ai-dev/activity resume",
+                 "/usr/local/libexec/ai-dev/session-start"])
     and (["Agent(claude)", "Agent(general-purpose)", "Agent(Explore)", "Agent(Plan)",
           "Agent(statusline-setup)", "Agent(claude-code-guide)", "Bash(git push *)", "Bash(gh *)",
           "Bash(sudo *)", "Bash(git commit --no-verify *)", "Bash(git commit -n *)", "Bash(git -c *)",
@@ -190,6 +195,13 @@ if jq -e '
     pass 'managed policy: models, effort, no fallback, output style, auto mode, deny rules, hooks, plugins (static check)'
 else
     fail "managed policy differs from the agreed one: see $settings"
+fi
+# The activity hook knows the automatic continuation after a usage limit by these words.
+if grep -qaF 'Continue the task you were working on when the limit was reached; do not repeat work that is already complete.' \
+    "$(readlink -f "$(command -v claude)")"; then
+    pass 'the words with which Claude Code continues after a usage limit are the ones the activity hook knows'
+else
+    fail 'Claude Code continues after a usage limit with other words: adapt config/claude/activity, or it continues whatever run-state says'
 fi
 worker=/etc/claude-code/.claude/agents/worker.md
 front=$(awk 'NR == 1 && $0 == "---" {f = 1; next} f && $0 == "---" {exit} f' "$worker")

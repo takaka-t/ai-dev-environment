@@ -6,6 +6,9 @@
 !config/claude/agents/
 !config/claude/skills/
 !config/claude/session-start
+!config/claude/activity
+!config/claude/statusline
+!config/claude/printable
 !config/codex/review-schema.json
 !config/codex/review.jq
 !config/codex/ai-dev-review
@@ -17,4 +20,5 @@
 !config/sudoers/ai-dev
 !config/docker/docker
 !config/codex/codex-review
+!scripts/status.sh
 !scripts/verify.sh

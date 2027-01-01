@@ -1,0 +1,135 @@
+#!/bin/bash
+# Hook for several events (managed settings). It does three things.
+#
+# 1. Notes when Workers start and stop, when a session starts and ends, and when a
+#    turn ends with an API error: time, event, ids and kinds only, never what was
+#    said (that is in the conversations). ai-dev-status reads it.
+# 2. "activity resume", for a turn that a connection error ended: waits until the API
+#    can be reached and wakes the Manager (exit status 2 of an asyncRewake hook), but
+#    only while run-state says "working". Anything that happens meanwhile (a message
+#    from the human, a turn that ends, the end of the session) ends the wait, and so
+#    does a later error, which starts its own: there is one wait at a time.
+#    Esc at an idle prompt is no event, so it does not; the status line says what does.
+# 3. Stops prompts that do not come from the human unless run-state says "working": the
+#    one with which Claude Code continues after a usage limit (it waits for those by
+#    itself) and scheduled retries. They are known by their words (ai-dev-verify checks
+#    that the installed version still uses them). With every other prompt it reminds the
+#    Manager of the state, in case one is not from the human after all.
+set -u
+dir=${AI_DEV_STATE_DIR:-/home/node/.ai-dev-state}
+run=${AI_DEV_RUN_DIR:-/tmp/ai-dev-run}       # as long as the container lives
+wait_unit=${AI_DEV_WAIT_UNIT:-60}            # seconds; shorter in tests only
+max_wakes=5
+max_wait=$((12 * 60 * wait_unit))
+mkdir -p "$run" 2>/dev/null
+in=$(cat)
+event=$(jq -r '.hook_event_name // ""' <<<"$in" 2>/dev/null)
+
+note() {  # note <event>: one short line, appended in one write
+    local line
+    line=$(jq -c --arg at "$(date -u +%FT%TZ)" --arg event "$1" '
+        {at: $at, event: $event}
+        + ({agent: .agent_id, type: .agent_type, error: .error, source: .source, reason: .reason, session: .session_id}
+           | map_values(select(type == "string") | gsub("[^A-Za-z0-9_.:-]"; "") | .[0:64]))' <<<"$in" 2>/dev/null) || return 0
+    printf '%s\n' "$line" >>"$dir/activity.jsonl"
+}
+working() { [ "$(head -c 64 "$dir/run-state" 2>/dev/null)" = working ]; }
+
+# Events are ordered by when the kernel started their hooks, however long a hook then
+# takes to get to work. A later event ends every wait in two ways: it stops the waiting
+# hook, which needs no file, and it notes itself in "last", for a wait whose hook has not
+# got that far. "last" holds the boot, the newest event and the number of wakes in a row;
+# an older event never replaces a newer one. What cannot be locked, read or written never
+# wakes anybody.
+started() {  # started <pid>
+    local s; read -r s 2>/dev/null <"/proc/$1/stat" || return 1
+    read -r -a s <<<"${s##*) }"; echo "${s[19]}"
+}
+born=$(started $$) boot=$(cat /proc/sys/kernel/random/boot_id)
+lock() { { exec 8>"$run/lock"; } 2>/dev/null && flock -w 10 8; }
+newest() {  # sets at and wakes
+    local b; at= wakes=
+    read -r b at wakes 2>/dev/null <"$run/last" && [ "$b" = "$boot" ] && [[ "$at $wakes" =~ ^[0-9]+\ [0-9]+$ ]]
+}
+keep() { { echo "$boot $born $1" >"$run/last"; } 2>/dev/null && newest && [ "$at $wakes" = "$born $1" ]; }
+end_waits() {  # of the hooks that started before this one, or at the same time
+    local p t
+    for p in $(pgrep -f '^/bin/bash /usr/local/libexec/ai-dev/activity resume$'); do
+        [ "$p" = $$ ] || { t=$(started "$p") && [ "$t" -le "$born" ] && kill "$p"; } 2>/dev/null
+    done
+}
+happened() {  # happened [0]: with 0, the number of wakes in a row starts again
+    end_waits
+    lock || return
+    if newest; then
+        [ "$at" -gt "$born" ] || keep "${1:-$wakes}"
+    elif [ ! -e "$run/last" ] || { grep -qE '^[0-9a-f-]{36} [0-9]+ [0-9]+$' "$run/last" && ! grep -q "^$boot " "$run/last"; }; then
+        keep 0                          # the first event, or the first since the computer started
+    else
+        keep "${1:-$max_wakes}"         # unreadable: no wake before a turn has ended well
+    fi
+    exec 8>&-
+}
+
+if [ "${1:-}" = resume ]; then
+    # Ended by a later event; what runs in the background then ends too.
+    child=; trap '[ -z "$child" ] || kill "$child" 2>/dev/null; exit 0' TERM
+    pausing() { "$@" 8>&- & child=$!; wait "$child"; local s=$?; child=; return $s; }
+    # A Worker's own error reaches the Manager as a message; only the Manager waits.
+    [ "$event" = StopFailure ] || exit 0
+    [ "$(jq -r '.agent_id // ""' <<<"$in")" = "" ] || exit 0
+    working || exit 0
+    end_waits
+    lock && newest && [ "$at" -lt "$born" ] && keep "$wakes" || exit 0
+    exec 8>&-
+    if [ "$wakes" -ge "$max_wakes" ]; then note not-resumed; exit 0; fi
+    # First one minute, then longer after each failure, in case the service is down
+    # although it can be reached.
+    start=$(date +%s); pause=$((wait_unit << wakes))
+    while :; do
+        pausing sleep "$pause"; pause=$wait_unit
+        newest && [ "$at" = "$born" ] && working || exit 0
+        [ $(($(date +%s) - start)) -lt "$max_wait" ] || { note not-resumed; exit 0; }
+        pausing curl -s -o /dev/null -m 10 "${ANTHROPIC_BASE_URL:-https://api.anthropic.com}/" || continue
+        break
+    done
+    # The lock is kept to the end, so no other wait can begin meanwhile.
+    lock && newest && [ "$at" = "$born" ] && [ "$wakes" -lt "$max_wakes" ] && keep $((wakes + 1)) && working || exit 0
+    note resumed
+    echo "A connection error ended your last turn; the connection is back. Before you continue, compare progress.md with git status, the running Workers and the reviews, and repeat nothing that is done. If the human wrote something that you have not answered, that comes first. If you wait for the human, only say so." >&2
+    exit 2
+fi
+
+# Other events of a Worker, such as the session start after its conversation was
+# compacted, say nothing about the Manager.
+case "$event" in SubagentStart|SubagentStop|StopFailure) ;; *) [ "$(jq -r '.agent_id // ""' <<<"$in" 2>/dev/null)" = "" ] || exit 0 ;; esac
+
+case "$event" in
+    SessionStart) happened 0; note session-start ;;
+    SessionEnd) happened; note session-end ;;
+    UserPromptSubmit)
+        happened
+        state=$(head -c 64 "$dir/run-state" 2>/dev/null)
+        case "$state" in awaiting-approval|awaiting-acceptance|on-hold|stopped|interrupted|working) ;; *) state=unknown ;; esac
+        [ "$state" != working ] || exit 0
+        case "$(jq -r '.prompt // ""' <<<"$in")" in
+            # Claude Code's own words after a usage limit, and the scheduled retry of the
+            # review skill. Blocked (exit status 2): the human goes on when they want to.
+            *'Continue the task you were working on when the '*'limit was reached; do not repeat work that is already complete.'|'[scheduled]'*)
+                note not-resumed
+                echo "Not continued, because run-state is $state. Write a message to go on." >&2
+                exit 2 ;;
+        esac
+        printf 'run-state is %s, not "working". Only words of the human can change that. If this message is not from them, do not go on with the work: finish what you were saying and end the turn.\n' "$state" ;;
+    Interrupt)
+        # A deliberate stop holds for everything that would go on by itself later, so it
+        # is a state of its own. If it cannot be written, no state is left: unknown.
+        happened
+        ! working || { echo interrupted >"$dir/run-state"; } 2>/dev/null || rm -f "$dir/run-state" ;;
+    Stop) happened 0 ;;
+    StopFailure) note api-error ;;
+    # Claude Code's own helpers have no type and are of no interest.
+    SubagentStart) [ -z "$(jq -r '.agent_type // ""' <<<"$in")" ] || note worker-start ;;
+    SubagentStop) [ -z "$(jq -r '.agent_type // ""' <<<"$in")" ] || note worker-stop ;;
+esac
+exit 0
