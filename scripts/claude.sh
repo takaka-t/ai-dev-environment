@@ -4,15 +4,19 @@
 # terminal.
 #
 #   scripts/claude.sh <your-clone>                 start if needed, new conversation
+#   scripts/claude.sh <your-clone> --continue      go on with the latest conversation
 #   scripts/claude.sh <your-clone> --resume        pick an earlier conversation
 #   scripts/claude.sh <your-clone> --ports 3000,5173
 #                                                  also publish these ports on 127.0.0.1
 #                                                  (kept until changed; --ports none)
 #   scripts/claude.sh <your-clone> --rebuild       rebuild the images first (after updates)
 #   scripts/claude.sh <your-clone> --moved         your clone was moved
+#   scripts/claude.sh <your-clone> --keep-awake    macOS: no idle sleep while the Manager runs
+#   scripts/claude.sh status [--log [n]]           what the running project is doing
 #   scripts/claude.sh receive <your-clone>         scan the agents' work and take it as ai/<branch>
 #        [--inspected <commit>]                    ... after inspecting what could not be scanned
 #   scripts/claude.sh sync <your-clone>            give the agents your latest commits
+#   scripts/claude.sh backup <your-clone>          save the work records to ~/ai-dev-records
 #   scripts/claude.sh stop                         stop the running project (all kept)
 #   scripts/claude.sh docker <arguments>           run a docker command the same way
 #
@@ -35,7 +39,7 @@ warn() { echo "warning: $*" >&2; }
 . "$ROOT/scripts/handoff.sh"
 
 usage() {
-    sed -n '6,17p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '6,21p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
@@ -90,8 +94,10 @@ release_lock() {
     lock_held=0
 }
 watcher=
+awake=
 cleanup() {
     [ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true
+    [ -z "$awake" ] || kill "$awake" 2>/dev/null || true
     handoff_cleanup
     release_lock
     [ -z "$DOCKER_CLEAN_DIR" ] || rm -rf "$DOCKER_CLEAN_DIR"
@@ -146,6 +152,25 @@ if [ "${1:-}" = docker ]; then
     exit
 fi
 
+# Only reads, and works while anything else runs, so it takes no lock.
+if [ "${1:-}" = status ]; then
+    shift
+    case $# in
+        0) ;;
+        1) [ "$1" = --log ] || usage ;;
+        2) [ "$1" = --log ] && [[ "$2" =~ ^[1-9][0-9]{0,2}$ ]] || usage ;;
+        *) usage ;;
+    esac
+    projects=$(running_projects)
+    [ -n "$projects" ] || { echo "No project is running, so no agent is at work. All state is kept."; exit 0; }
+    for name in $projects; do
+        echo "Project: $name"
+        docker exec "ai-dev-$name-dev-1" sh -c 'command -v ai-dev-status >/dev/null || exit 3; exec ai-dev-status "$@"' sh "$@" 2>&1 \
+            | printable || die "cannot read the state of '$name'. If its image is older than this script, start it once with --rebuild."
+    done
+    exit 0
+fi
+
 # One launcher at a time: checking that no other project runs and starting this one
 # must not interleave with another launch. The lock is a symbolic link created in
 # one step whose target is the owner's process id; it is released before Claude Code
@@ -181,7 +206,7 @@ if [ "${1:-}" = stop ]; then
     exit 0
 fi
 
-# These two only connect the clones: they need no running environment, and are safe
+# These need no running environment, and are safe
 # while a Manager works.
 case "${1:-}" in
     receive)
@@ -204,13 +229,19 @@ case "${1:-}" in
         require_clone
         sync_clone
         exit 0 ;;
+    backup)
+        [ $# -eq 2 ] || usage
+        resolve_project "$2" 0
+        backup_records
+        exit 0 ;;
 esac
 
-moved=0 resume=0 rebuild=0 ports_arg= ports_given=0 project_arg=
+moved=0 resume= rebuild=0 keep_awake=0 ports_arg= ports_given=0 project_arg=
 while [ $# -gt 0 ]; do
     case "$1" in
         --moved) moved=1 ;;
-        --resume) resume=1 ;;
+        --resume|--continue) [ -z "$resume" ] || usage; resume=$1 ;;
+        --keep-awake) keep_awake=1 ;;
         --rebuild) rebuild=1 ;;
         --ports) [ $# -ge 2 ] || usage; ports_arg=$2; ports_given=1; shift ;;
         -*) usage ;;
@@ -219,6 +250,9 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$project_arg" ] || usage
+if [ "$keep_awake" -eq 1 ] && ! command -v caffeinate >/dev/null; then
+    die "--keep-awake needs caffeinate, which only macOS has"
+fi
 
 # From here on, "project" is the agents' clone, the only one that is mounted.
 resolve_project "$project_arg" "$moved"
@@ -341,6 +375,10 @@ Upgrade Docker Engine, or run again with --ports none." ;;
         echo "  docker:"
         echo "    ports:"
         for port in $ports; do echo "      - \"127.0.0.1:$port:$port\""; done
+        # Tells the Manager which ports the human can open.
+        echo "  dev:"
+        echo "    environment:"
+        echo "      AI_DEV_PUBLISHED_PORTS: \"$ports\""
     } >"$ports_compose"
 else
     rm -f "$ports_compose"
@@ -372,6 +410,7 @@ up_args=(up -d --wait)
 
 [ -z "$ports" ] || echo "Published on this computer only: $(for p in $ports; do printf 'http://127.0.0.1:%s ' "$p"; done)"
 ! session_running || session_refused
+[ -z "$resume" ] || echo "The Manager goes on with the work when you tell it to."
 echo "Leave the Manager with /exit. The environment keeps running; stop it with: $0 stop"
 
 # The launch lock is released only once this Manager holds the session lock, so no
@@ -388,13 +427,17 @@ watcher=$!
 tty_flag=()
 [ -t 0 ] && [ -t 1 ] || tty_flag=(-T)
 claude_args=()
-[ "$resume" -eq 0 ] || claude_args=(--resume)
+[ -z "$resume" ] || claude_args=("$resume")
+# Only against idle sleep, only as long as this script runs. Closing the lid still
+# puts the computer to sleep.
+if [ "$keep_awake" -eq 1 ]; then caffeinate -i -w "$$" & awake=$!; fi
 # Not exec: the temporary Docker configuration is removed when the session ends.
 # flock holds the session lock for the Manager's whole life; if another session
-# took it in the meantime, flock exits with 75 and nothing starts.
+# took it in the meantime, flock exits with 75 and nothing starts. It waits a few
+# seconds first, because session_state takes the lock for an instant to look at it.
 # The ${a[@]+...} form keeps bash 3.2 from failing on an empty array under set -u.
 status=0
 "${compose[@]}" exec ${tty_flag[@]+"${tty_flag[@]}"} dev \
-    flock -n -E 75 "$SESSION_LOCK" claude ${claude_args[@]+"${claude_args[@]}"} || status=$?
+    flock -w 5 -E 75 "$SESSION_LOCK" claude ${claude_args[@]+"${claude_args[@]}"} || status=$?
 [ "$status" -ne 75 ] || session_refused
 exit "$status"
