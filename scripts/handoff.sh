@@ -1,4 +1,5 @@
-# Connects the human's repository with the agents' clone. Sourced by
+# Connects the human's repository with the agents' clone, and saves the work records
+# (at the end). Sourced by
 # scripts/claude.sh, which holds the launch lock whenever one of these runs.
 #
 # On the host, Git runs in the human's repository only. The agents control their
@@ -11,7 +12,7 @@ IMAGE=ai-dev-environment:local
 AGENTS_ROOT="$(cd "$HOME" && pwd -P)/ai-dev-projects"
 [ ! -d "$AGENTS_ROOT" ] || AGENTS_ROOT=$(cd "$AGENTS_ROOT" && pwd -P)
 STAGING=     # a clone being prepared
-WORK=        # files of a receive in progress
+WORK=        # files of a receive or backup in progress
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_NAMESPACE
 
 handoff_cleanup() {
@@ -23,7 +24,7 @@ handoff_cleanup() {
 hgit() { GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/nonexistent git --no-pager -C "$human" "$@"; }
 
 # Text from the agents (names, messages, paths) must not control the terminal.
-printable() { LC_ALL=C tr -d '\000-\010\013-\037\177'; }
+printable() { /bin/bash "$ROOT/config/claude/printable"; }
 
 quoted() { printf '%q' "$1"; }     # for commands the human copies
 
@@ -442,4 +443,71 @@ Check it out, ask the Manager to integrate them after you ran:
 them first:
 $paths"
     echo "Review the changes in VS Code before you check the branch out, then publish it."
+}
+
+# Runs in a container that sees the records read-only and writes /out/records.tgz. The
+# archive is unpacked there, never on the host, and must equal the records, read
+# again afterwards. Exit status: 4 no records, 5 they changed meanwhile.
+BACKUP='
+set -euo pipefail
+umask 077
+cd /     # or find complains that it cannot go back to where it started
+stop() { echo "$1" >&2; exit "$2"; }
+list() { (cd "$1" && find . -mindepth 1 \( -type f -printf "f %P\0" -o -type d -printf "d %P\0" -o -type l -printf "l %P -> %l\0" -o -printf "other %P\0" \) | LC_ALL=C sort -z
+          cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum -z); }
+main_record() {
+    for f in requirements.md decisions.md progress.md; do
+        if [ -f "$1/$f" ] && [ ! -L "$1/$f" ] && [ -s "$1/$f" ]; then return 0; fi
+    done
+    return 1
+}
+main_record /records || stop "there is no requirements.md, decisions.md or progress.md with content" 4
+list /records >/tmp/before
+status=0; grep -zq "^other " /tmp/before || status=$?
+[ "$status" -eq 1 ] || stop "the records hold something that is not a file, directory or link (or could not be checked)" 1
+status=0; tar -C /records -czf /out/records.tgz . || status=$?
+case "$status" in 0) ;; 1) stop "the records changed meanwhile" 5 ;; *) stop "tar failed" 1 ;; esac
+list /records >/tmp/after
+cmp -s /tmp/before /tmp/after || stop "the records changed meanwhile" 5
+mkdir /tmp/check
+tar -C /tmp/check -xzf /out/records.tgz
+list /tmp/check >/tmp/copy
+cmp -s /tmp/before /tmp/copy || stop "the archive does not equal the records" 1
+main_record /tmp/check || stop "the records changed meanwhile" 5
+echo "$(find /tmp/check -type f | wc -l) files, sha256 $(sha256sum /out/records.tgz | cut -d " " -f 1)"
+'
+
+# Saves the work records of a project as a whole, and nothing else: not the volumes with
+# the conversations and credentials, not the project. Older backups are never touched.
+backup_records() {
+    local volume="ai-dev-$name-records" present dir file summary attempt status
+    # Asked first: "docker run" would create a missing volume, and an empty backup.
+    present=$(docker volume ls -q --filter "name=^$volume\$") || die "cannot list the Docker volumes"
+    [ "$present" = "$volume" ] || die "'$name' has no work records (no volume $volume); nothing was saved"
+    ensure_image
+    dir="$(cd "$HOME" && pwd -P)/ai-dev-records/$name"
+    [ ! -L "$dir" ] || die "$dir is a symbolic link"
+    mkdir -p "$dir" && chmod 700 "$dir" && WORK=$(mktemp -d "$dir/.partial.XXXXXX") || die "cannot write to $dir"
+    for attempt in 1 2 3; do
+        status=0
+        summary=$(docker run --rm --network none --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=volume,source=$volume,target=/records,readonly" \
+            --mount "type=bind,source=$WORK,target=/out" \
+            --entrypoint bash "$IMAGE" -c "$BACKUP" </dev/null 2>&1 | printable) || status=$?
+        [ "$status" -eq 5 ] || break
+    done
+    [ "$status" -eq 0 ] || [ -z "$summary" ] || echo "$summary" >&2
+    case "$status" in
+        0) ;;
+        4) die "the work records of '$name' are empty; nothing was saved" ;;
+        5) die "the work records keep changing; nothing was saved. Try again when the Manager is idle" ;;
+        *) die "the backup failed; nothing was saved" ;;
+    esac
+    [ -s "$WORK/records.tgz" ] || die "the backup is missing or empty; nothing was saved"
+    file="$dir/records-$(date -u +%Y%m%dT%H%M%SZ).tgz"
+    [ ! -e "$file" ] || die "$file exists already"
+    chmod 600 "$WORK/records.tgz" && mv "$WORK/records.tgz" "$file" || die "cannot write $file"
+    echo "Saved and checked: $file"
+    echo "$summary"
+    echo "It holds what the records and review requests hold. Keep it private."
 }

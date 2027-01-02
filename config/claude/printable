@@ -1,0 +1,8 @@
+#!/bin/bash
+# Filter: takes out what could control a terminal (control characters except line break
+# and tab, the 8-bit ones in UTF-8 too, and bytes that are not valid UTF-8). Used here
+# and, on the host, by scripts/handoff.sh. The order matters: taking a byte out can put
+# a character together, so the last step sees only whole ones.
+export LC_ALL=C
+tr -d '\000-\010\013-\037\177\300\301\365-\377' | iconv -c -f UTF-8 -t UTF-8 \
+    | sed $'s/\xf4[\x90-\xbf][\x80-\xbf][\x80-\xbf]//g; s/\xed[\xa0-\xbf][\x80-\xbf]//g; s/\xc2[\x80-\x9f]//g'

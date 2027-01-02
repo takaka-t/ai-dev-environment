@@ -1,0 +1,50 @@
+#!/bin/bash
+# Status line (managed settings): the Manager's model and usage limits, the running
+# review, and what Codex last reported about the Reviewer's limits. Values that are
+# not known are shown as "?".
+in=$(cat)
+dir=${AI_DEV_STATE_DIR:-/home/node/.ai-dev-state}
+run=${AI_DEV_RUN_DIR:-/tmp/ai-dev-run}
+mkdir -p "$run" 2>/dev/null
+# Kept for ai-dev-status, with the time it was reported.
+jq -c 'select(.rate_limits) | {observed: (now | todate), limits: .rate_limits}' <<<"$in" >"$run/claude-limits.new" 2>/dev/null \
+    && [ -s "$run/claude-limits.new" ] && mv "$run/claude-limits.new" "$run/claude-limits.json"
+
+line=$(jq -r '
+    def limit($w): if $w.used_percentage == null then "?" else "\($w.used_percentage | round)%"
+        + (if $w.resets_at then " (until \($w.resets_at | strftime("%m-%d %H:%MZ")))" else "" end) end;
+    "\(.model.id // "?")/\(.effort.level // "?") | Claude 5h \(limit(.rate_limits.five_hour)), week \(limit(.rate_limits.seven_day))"' \
+    <<<"$in" 2>/dev/null) || line="?"
+newest=$(ai-dev-review --list | tail -n 1)
+# A running one comes first, even if another was requested after it.
+while read -r f; do
+    [ "$(ai-dev-review --state "${f%.run.json}")" != running ] || newest=${f%.run.json}
+done < <(grep -lE '"state": *"running"' "$dir"/reviews/*.run.json 2>/dev/null)
+review="no review yet"
+if [ -n "$newest" ]; then
+    name=$(basename "$newest")
+    # First the state: a record that has ended does not change any more.
+    state=$(ai-dev-review --state "$newest")
+    if [ "$state" = running ]; then
+        review=$(jq -r '"RUNNING, started \((now - (.started | fromdate)) / 60 | floor) min ago"' "$newest.run.json" 2>/dev/null) || review="RUNNING"
+    elif [ -e "$newest.run.json" ]; then
+        review=$(jq -r '
+            def limit($w): if $w.used_percent == null then "?" else "\($w.used_percent | round)%" end;
+            "| Codex 5h \(limit(.limits.five_hours)), week \(limit(.limits.week))"' "$newest.run.json" 2>/dev/null) || review="?"
+    else
+        review="(no statistics)"
+    fi
+    case "$state" in
+        running) ;;
+        failed) review="NOT REVIEWED $review" ;;
+        cut-off) review="cut off, NOT REVIEWED" ;;
+        not-run) review="requested, not run" ;;
+        *) review="$state $review" ;;
+    esac
+    review="$name: $review"
+fi
+# The hook that waits for the connection to come back (see activity).
+if pgrep -f '^/bin/bash /usr/local/libexec/ai-dev/activity resume$' >/dev/null; then
+    printf 'CONNECTION LOST: goes on by itself when it is back. To prevent that: /exit\n'
+fi
+printf '%s\nReview %s\n' "$line" "$review" | /usr/local/libexec/ai-dev/printable

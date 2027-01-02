@@ -1,17 +1,22 @@
-#!/bin/sh
-# Runs one Codex review of the mounted project. The request is read from stdin;
-# the result, JSON following /etc/codex/review-schema.json, is written to stdout.
+#!/bin/bash
+# Runs one Codex review of the mounted project. The request is read from stdin. The
+# developer user calls it through ai-dev-review. Written to stdout, as one object:
 #
-#   ai-dev-review < request.md > result.json     (as the developer user)
+#   review  the result, following /etc/codex/review-schema.json, or null
+#   run     what Codex recorded about this run (model, tokens, limits); null where
+#           it is unknown. For information only: it never decides the outcome.
 #
-# Exit status: 0 a valid result; 3 the review failed or its output is invalid;
-# 4 the usage limit was reached. Anything but 0 means "not reviewed".
+# Progress goes to stderr. Exit status: 0 a valid result; 3 the review failed or its
+# output is invalid; 4 the usage limit was reached. Anything but 0 means "not
+# reviewed".
 #
 # Installed root-owned; the sudo rule allows no arguments, so the caller cannot
 # change the sandbox, model, schema or directory.
 set -eu
 
 SCHEMA=/etc/codex/review-schema.json
+MODEL=gpt-6.3-astra
+EFFORT=high
 
 set -- /review/*
 if [ $# -ne 1 ] || [ ! -d "$1" ]; then
@@ -27,59 +32,143 @@ export GIT_CONFIG_COUNT=2
 export GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false
 export GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null
 
-result=$(mktemp) || exit 3
-log=$(mktemp) || exit 3
-trap 'rm -f "$result" "$log"' EXIT
+work=$(mktemp -d) || exit 3
+trap 'rm -rf -- "${work:?}"' EXIT
+result=$work/result events=$work/events log=$work/log
+: >"$result"; : >"$events"; : >"$log"
 
-status=0
+# What went wrong, as a kind and, where Codex gives them, an HTTP status and when to try
+# again. Nothing else of an error is kept: its words can quote anything. A time that is not
+# understood completely is unknown. Codex gives local times, which are UTC here.
+export TZ=UTC
+classify='def seconds: {d: 86400, h: 3600, m: 60, s: 1}[.[0:1] | ascii_downcase];
+    def again:
+        "(?:[0-9]{1,4} ?(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])\\b)" as $part
+        | (if test("try again in "; "i") then
+              [match("try again in (" + $part + "(?:(?:,? and |, ?| )" + $part + ")*)(?:[.!)](?=\\s|$)|$)"; "i") | .captures[0].string][0]
+              | strings | now + ([match("([0-9]+) ?([a-z])"; "gi") | (.captures[0].string | tonumber) * (.captures[1].string | seconds)] | add)
+           else
+              ([match("try again at ([a-z]{3}) ([0-9]{1,2})(?:st|nd|rd|th)?, ([0-9]{4}),? ([0-9]{1,2}:[0-9]{2} [ap]m)(?:[.!)](?=\\s|$)|$)"; "i") | [.captures[].string] | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"][0]
+               | strings | strptime("%b %d %Y %I:%M %p") | mktime),
+              ([match("try again at ([0-9]{1,2}:[0-9]{2} [ap]m)(?:[.!)](?=\\s|$)|$)"; "i") | .captures[0].string][0]
+               | strings | "\(now | strftime("%Y-%m-%d")) \(.)" | strptime("%Y-%m-%d %I:%M %p") | mktime
+               | if . <= now - 60 then . + 86400 else . end)
+           end) | floor;
+    def classify: {
+    kind: (if test("usage limit|rate limit|too many requests|\\b429\\b|quota"; "i") then "usage limit"
+           elif test("\\b40[13]\\b|unauthori[sz]ed|forbidden|\\blog ?in\\b|\\bsign ?in\\b|token (has )?expired|refresh token"; "i") then "sign-in"
+           elif test("connect|network|timed? ?out|dns|resolve|certificate|stream (closed|disconnected|error)"; "i") then "connection"
+           elif test("\\b5[0-9][0-9]\\b|overloaded|server error|capacity"; "i") then "service"
+           else "other" end),
+    status: ([match("\\b[45][0-9][0-9]\\b") | .string][0]),
+    again: ([try again catch empty][0])};'
+
+# Codex's events, reduced as they arrive to what is needed here: the session, the kind
+# of each finished step, and the kind of errors; never commands, their output or
+# messages. Lines that are not JSON are skipped.
+reduce_events() {
+    jq --unbuffered -cnR "$classify"' inputs | fromjson? | objects
+        | if .type == "thread.started" then {type, thread_id}
+          elif .type == "item.completed" then {type, kind: (.item.type? | strings | gsub("[^a-z_]"; "") | .[0:40])}
+          elif .type == "error" or .type == "turn.failed" then {type: "error"} + ((.message? // .error.message?) | strings | classify)
+          else empty end'
+}
+progress() {  # a line per finished step
+    jq --unbuffered -nr 'foreach (inputs | select(.type == "item.completed")) as $e
+        (0; . + 1; "\(now | strftime("%H:%M:%SZ")) step \(.): \($e.kind)")'
+}
+
+set +e     # a failure is reported below, with its reason
 codex exec \
+    --json \
     --sandbox read-only \
     --ignore-user-config \
     --ignore-rules \
     -c 'approval_policy="never"' \
-    -m gpt-6.3-astra \
-    -c 'model_reasoning_effort="high"' \
+    -m "$MODEL" \
+    -c "model_reasoning_effort=\"$EFFORT\"" \
     --output-schema "$SCHEMA" \
     -o "$result" \
-    - >/dev/null 2>"$log" || status=$?
+    - 2>"$log" | reduce_events | tee "$events" | progress >&2
+status=${PIPESTATUS[0]}
+set -e
 
-# The same rules as the schema: exactly one object, the required keys and no
-# others, and the allowed values. Codex is also given the schema; this check makes
-# sure that what is printed follows it.
-valid='
-    length == 1 and (.[0] |
-        type == "object"
-        and (keys | sort) == ["findings", "limitations", "previous_findings", "scope_reviewed", "summary", "verdict"]
-        and (.verdict | IN("pass", "changes_required", "blocked"))
-        and ([.summary, .scope_reviewed, .limitations] | all(type == "string"))
-        and (.findings | type == "array")
-        and all(.findings[];
-            type == "object"
-            and (keys | sort) == ["evidence", "id", "issue", "location", "recommendation", "severity"]
-            and (.severity | IN("critical", "major", "minor", "nit"))
-            and ([.id, .location, .issue, .evidence, .recommendation] | all(type == "string")))
-        and (.previous_findings | type == "array")
-        and all(.previous_findings[];
-            type == "object"
-            and (keys | sort) == ["comment", "id", "status"]
-            and (.status | IN("resolved", "unresolved", "partial"))
-            and ([.id, .comment] | all(type == "string"))))
-'
-if [ "$status" -eq 0 ] && jq -e -s "$valid" "$result" >/dev/null 2>&1; then
-    if cat "$result"; then exit 0; fi
-    echo "codex-review: NOT REVIEWED - the result could not be written" >&2
-    exit 3
+# What the session file says about this run. Its format is not a documented interface,
+# so everything is optional, and values that are missing stay null.
+describe_run() {
+    local id file=
+    id=$(jq -nRr 'first(inputs | fromjson? | objects | select(.type == "thread.started") | .thread_id | strings)' "$events")
+    if ! [[ "$id" =~ ^[0-9a-f-]{36}$ ]]; then
+        id=
+    else
+        file=$(find "$HOME/.codex/sessions" -type f -name "*$id.jsonl" -print -quit)
+    fi
+    jq -nR --arg session "$id" --arg model "$MODEL" --arg effort "$EFFORT" "$classify"'
+        def window($limits; $minutes): [$limits | .primary?, .secondary? | objects | select(.window_minutes == $minutes)][0];
+        reduce (inputs | fromjson? | objects) as $e ({};
+            ($e.payload | objects) as $p
+            | if $e.type == "turn_context" then .model = $p.model | .effort = ($p.effort // $p.reasoning_effort)
+              elif $p.type == "token_count" then
+                  .tokens = ($p.info.total_token_usage? // .tokens)
+                  | if ($p.rate_limits | type) == "object"
+                    then .first = (.first // $p.rate_limits) | .last = $p.rate_limits | .at = $e.timestamp | .seen += 1 else . end
+              else . end
+            # The last error, unless the work went on after it.
+            | ($p.codex_error_info? // $p.error.codex_error_info? // null) as $info
+            | if $info != null then .failed = true | .error = (($p.message? // $p.error.message?) | strings // "" | classify
+                  | if $info == "usage_limit_exceeded" then .kind = "usage limit" else . end)
+              elif $e.type == "response_item" then .error = null else . end)
+        | . as $s     # "first": the first of several observations, not the state before the run
+        | def share($minutes): window($s.last; $minutes) as $w | if $w == null then null else
+              {used_percent: $w.used_percent, resets_at: $w.resets_at,
+               used_percent_first: (window($s.first; $minutes)
+                   | if $s.seen > 1 and .resets_at == $w.resets_at then .used_percent else null end)} end;
+        {session: (if $session == "" then null else $session end),
+         configured: {model: $model, effort: $effort},
+         model: $s.model, effort: $s.effort,
+         tokens: (if $s.tokens then {input: $s.tokens.input_tokens, cached_input: $s.tokens.cached_input_tokens,
+                                     output: $s.tokens.output_tokens} else null end),
+         limits: (if $s.last then {observed: $s.at, five_hours: share(300), week: share(10080),
+                                   has_credits: $s.last.credits.has_credits} else null end),
+         said: {failed: ($s.failed // false), error: $s.error}}' "${file:-/dev/null}"
+}
+run=$(describe_run 2>/dev/null) && jq -e 'type == "object"' <<<"$run" >/dev/null 2>&1 || run='{}'
+session=$(jq -c '.said // {}' <<<"$run") run=$(jq -c 'del(.said)' <<<"$run")
+
+# Codex is given the schema too; this check makes sure that what is printed follows it.
+if [ "$status" -eq 0 ] && jq -es -L /etc/codex --argjson run "$run" 'include "review";
+    select(length == 1) | .[0] | .verdict = verdict(false) | {review: ., run: $run}' "$result" 2>/dev/null; then
+    exit 0
 fi
 
-# Only the last error line counts, so neither a review that merely mentions these
-# words nor a limit that was retried is taken for a usage limit. Either way the
-# result is "not reviewed".
-if grep -iE '^(\[[^]]*\] *)?(error|stream error)[: ]' "$log" | tail -n 1 \
-    | grep -qiE 'usage limit|rate limit|too many requests|\b429\b|quota'; then
+# Why there is no result: the last error, unless the work went on after it, so neither a
+# review that merely mentions a limit nor one that was retried is taken for a usage limit.
+# Codex reports an error as events and in its session file, in the same form here:
+# {failed: whether there ever was one, error: {kind, status, again} or null}. The events
+# come first, but one that says what is wrong comes before one that does not. The errors
+# since the last finished step belong together: any of them may say when to try again.
+events=$(jq -cn 'reduce inputs as $e ({}; if $e.type == "item.completed" then .errors = [] elif $e.type == "error" then .failed = true | .errors += [$e] else . end)
+    | {failed: (.failed // false), error: (.errors // [] | if . == [] then null else .[-1] + {again: ([.[] | select(.kind == "usage limit") | .again | numbers] | max)} end)}' "$events" 2>/dev/null) || events='{}'
+error=$(jq -nc --argjson events "$events" --argjson session "$session" '[$events.error, $session.error | objects]
+    | ([.[] | select(.kind != "other")] + .)[0] + {again: ([.[] | select(.kind == "usage limit") | .again | numbers] | max)} | select(.kind)') || error=
+# The log only if neither ever had an error: it may repeat one that is over. It does not
+# say what its lines belong to, so no time is taken from it.
+if [ -z "$error" ] && jq -en --argjson events "$events" --argjson session "$session" '($events.failed or $session.failed) | not' >/dev/null; then
+    error=$(jq -cnR "$classify"' last(inputs | select(test("^(\\[[^\\]]*\\] *)?(error|stream error)[: ]"; "i"))) // empty | classify | .again = null' "$log" 2>/dev/null) || error=
+fi
+[ -n "$error" ] || error='{"kind": "unknown"}'
+what=$(jq -r '"kind of error: \(.kind)" + (if .status then ", HTTP status \(.status)" else "" end)' <<<"$error")
+# On a usage limit, when it resets: the latest of what the errors say and of the limits
+# that the session file shows as used up; null if neither is known.
+limit=$(jq -nc --argjson run "$run" --argjson error "$error" 'if $error.kind == "usage limit"
+    then {resets_at: ([$error.again, ($run.limits // {} | .five_hours, .week | objects | select(.used_percent >= 100) | .resets_at) | numbers] | max)}
+    else null end') || limit=null
+jq -n --argjson run "$run" --argjson limit "$limit" '{review: null, run: ($run + {usage_limit: $limit})}' || true
+if [ "$limit" != null ]; then
     echo "codex-review: NOT REVIEWED - the Reviewer's usage limit was reached" >&2
-    tail -n 5 "$log" >&2
+    jq -r '"resets " + (if .resets_at then .resets_at | todate else "at an unknown time" end)' <<<"$limit" >&2
     exit 4
 fi
 echo "codex-review: NOT REVIEWED - codex exited with status $status or returned no valid result" >&2
-tail -n 20 "$log" >&2
+echo "$what" >&2
 exit 3
